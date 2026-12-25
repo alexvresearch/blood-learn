@@ -160,13 +160,96 @@ priv fn ridge_csr(o: Ridge, x: Csr, y: [f64], sample_weight: Option<Vec<f64>>) -
     let intercept = y_mean - dot(means, coef)
     LinearModel { coef: move coef, intercept }
 }
+/// Multinomial logistic Newton step that reads the sparse rows and never builds a dense table.
+priv fn softmax_csr(x: Csr, codes: [u64], k: u64, l2: f64, intercept: bool, tol: f64, sw: [f64]) -> Vec<f64> fails { Error } {
+    let cols = x.cols
+    let m = cols + 1
+    let n = k * m
+    let w: Vec<f64> = [0.0 for _ in 0..n]
+    let z: Vec<f64> = [0.0 for _ in 0..k]
+    let p: Vec<f64> = [0.0 for _ in 0..k]
+    for _ in 0u64..200 {
+        let g: Vec<f64> = [if j % m == cols { 0.0 } else { l2 * w[j] } for j in 0..n]
+        let h: Vec<f64> = [0.0 for _ in 0..n * n]
+        for a in 0..k { for j in 0..cols { h[(a * m + j) * n + a * m + j] = l2 } }
+        let value: f64 = 0.0
+        for j in 0..n { if j % m != cols { value += 0.5 * l2 * w[j] * w[j] } }
+        for i in 0..x.rows {
+            for a in 0..k { z[a] = w[a * m + cols] + csr_dot(x, i, w[a * m..a * m + cols]) }
+            let top = log_sum(z)
+            for a in 0..k { p[a] = (z[a] - top).exp() }
+            let wt = sw[i]
+            value += wt * (top - z[codes[i]])
+            for a in 0..k {
+                let t = wt * (p[a] - if codes[i] == a { 1.0 } else { 0.0 })
+                for q in x.indptr[i]..x.indptr[i + 1] { g[a * m + x.indices[q]] += t * x.data[q] }
+                g[a * m + cols] += t
+                for b in 0..a + 1 {
+                    let bend = wt * p[a] * ((if a == b { 1.0 } else { 0.0 }) - p[b])
+                    for p0 in x.indptr[i]..x.indptr[i + 1] {
+                        let j = x.indices[p0]
+                        let bj = bend * x.data[p0]
+                        for p1 in x.indptr[i]..x.indptr[i + 1] {
+                            h[(a * m + j) * n + b * m + x.indices[p1]] += bj * x.data[p1]
+                            if a != b { h[(b * m + x.indices[p1]) * n + a * m + j] += bj * x.data[p1] }
+                        }
+                        h[(a * m + j) * n + b * m + cols] += bj
+                        h[(b * m + cols) * n + a * m + j] += bj
+                        if a != b {
+                            h[(b * m + j) * n + a * m + cols] += bj
+                            h[(a * m + cols) * n + b * m + j] += bj
+                        }
+                    }
+                    h[(a * m + cols) * n + b * m + cols] += bend
+                    if a != b { h[(b * m + cols) * n + a * m + cols] += bend }
+                }
+            }
+        }
+        for j in 0..n { if j % m == cols && !intercept { g[j] = 0.0; for c in 0..n { h[j * n + c] = 0.0; h[c * n + j] = 0.0 }; h[j * n + j] = 1.0 } }
+        if intercept { for a in 0..k { for b in 0..a + 1 { h[(a * m + cols) * n + b * m + cols] += 1.0 } } }
+        if !value.is_finite() { fail Error.NotConverged }
+        let step = try { solve_spd(h.clone(), n, g.clone())? } catch { _ => {
+            let most: f64 = 0.0
+            for j in 0..n { most = std.f64.max(most, h[j * n + j]) }
+            for j in 0..n { h[j * n + j] += 1e-10 * std.f64.max(most, 1e-10) }
+            solve_spd(h.clone(), n, g.clone())?
+        } }
+        let slope = dot(g, step)
+        if slope <= std.f64.max(tol, 1e-22) * (1.0 + value.abs()) { return move w }
+        let scale: f64 = 1.0
+        let moved = false
+        let next: Vec<f64> = [0.0 for _ in 0..n]
+        for _ in 0u64..50 {
+            for j in 0..n { next[j] = w[j] - scale * step[j] }
+            let total: f64 = 0.0
+            for j in 0..n { if j % m != cols { total += 0.5 * l2 * next[j] * next[j] } }
+            for i in 0..x.rows {
+                for a in 0..k { z[a] = next[a * m + cols] + csr_dot(x, i, next[a * m..a * m + cols]) }
+                total += sw[i] * (log_sum(z) - z[codes[i]])
+            }
+            if total <= value - 1e-4 * scale * slope || (slope <= 1e-10 * (1.0 + value.abs()) && total <= value + 1e-13 * (1.0 + value.abs())) {
+                for j in 0..n { w[j] = next[j] }
+                moved = true
+                break
+            }
+            scale *= 0.5
+        }
+        if !moved { return move w }
+    }
+    fail Error.NotConverged
+}
 pub fn LogisticRegression.fit_csr(o: LogisticRegression, x: Csr, y: [i64], sample_weight: Option<Vec<f64>> = .None) -> Logistic needs { std.tasks.Tasks } fails { Error } {
     need(o.c > 0.0, "c")?
     let (classes, codes) = two_or_more(y, x.rows)?
-    if classes.len() != 2 { return o.fit(x.to_dense()?, y, sample_weight)? }
     let sw = sample_weights(x.rows, sample_weight)?
-    let w = logistic_csr(x, codes, 1.0 / o.c, o.fit_intercept, o.tol, sw)?
-    Logistic { linear: LinearClassifier { classes: move classes, coef: [w[0..x.cols].to_vec()], intercept: [w[x.cols]] } }
+    if classes.len() == 2 {
+        let w = logistic_csr(x, codes, 1.0 / o.c, o.fit_intercept, o.tol, sw)?
+        return Logistic { linear: LinearClassifier { classes: move classes, coef: [w[0..x.cols].to_vec()], intercept: [w[x.cols]] } }
+    }
+    let k = classes.len()
+    let m = x.cols + 1
+    let w = softmax_csr(x, codes, k, 1.0 / o.c, o.fit_intercept, o.tol, sw)?
+    Logistic { linear: LinearClassifier { classes: move classes, coef: [w[a * m..a * m + x.cols].to_vec() for a in 0..k], intercept: [w[a * m + x.cols] for a in 0..k] } }
 }
 pub fn Logistic.predict_csr(m: Logistic, x: Csr) -> Vec<i64> fails { Error } {
     m.linear.predict_csr(x)?
@@ -330,22 +413,207 @@ pub fn MultinomialNB.fit_csr(o: MultinomialNB, x: Csr, y: [i64], sample_weight: 
     }
     ScoreClassifier { classes: move classes, kind: .Linear { weight: move w, start: [(mass[c] / total).ln() for c in 0..k] }, cols: x.cols }
 }
+/// Log score of one sparse row. A missing entry is 0, so a Gaussian term starts from the
+/// all-zero row and only the stored columns are corrected.
+priv fn csr_score(m: ScoreClassifier, x: Csr, row: u64, c: u64) -> f64 {
+    let n = m.cols
+    match m.kind {
+        .Linear { weight, start } => start[c] + csr_dot(x, row, weight[c * n..c * n + n]),
+        .Gauss { mean, var, start } => {
+            let s = start[c]
+            for j in 0..n { s -= mean[c * n + j] * mean[c * n + j] * var[c * n + j] }
+            for p in x.indptr[row]..x.indptr[row + 1] {
+                let j = x.indices[p]
+                let d = x.data[p] - mean[c * n + j]
+                s -= (d * d - mean[c * n + j] * mean[c * n + j]) * var[c * n + j]
+            }
+            s
+        }
+        .Curved { mean, turn, start } => {
+            let d: Vec<f64> = [0.0 - mean[c * n + j] for j in 0..n]
+            for p in x.indptr[row]..x.indptr[row + 1] { d[x.indices[p]] = x.data[p] - mean[c * n + x.indices[p]] }
+            let s = start[c]
+            for a in 0..n { let t = dot(turn[c][a * n..a * n + n], d); s -= 0.5 * t * t }
+            s
+        }
+    }
+}
 pub fn ScoreClassifier.predict_csr(m: ScoreClassifier, x: Csr) -> Vec<i64> fails { Error } {
     need(x.cols == m.cols, "columns")?
-    match m.kind {
-        .Linear { weight, start } => {
-            let out: Vec<i64> = []
-            for i in 0..x.rows {
-                let best: u64 = 0
-                let score = start[0] + csr_dot(x, i, weight[0..m.cols])
-                for c in 1..m.classes.len() {
-                    let s = start[c] + csr_dot(x, i, weight[c * m.cols..c * m.cols + m.cols])
-                    if s > score { score = s; best = c }
-                }
-                out.push(m.classes[best])
-            }
-            move out
+    let out: Vec<i64> = []
+    for i in 0..x.rows {
+        let best: u64 = 0
+        let score = csr_score(m, x, i, 0)
+        for c in 1..m.classes.len() {
+            let s = csr_score(m, x, i, c)
+            if s > score { score = s; best = c }
         }
-        _ => m.predict(x.to_dense()?)?,
+        out.push(m.classes[best])
     }
+    move out
+}
+pub fn BernoulliModel.predict_csr(m: BernoulliModel, x: Csr) -> Vec<i64> fails { Error } {
+    let bits = csr_bits(x)?
+    m.model.predict_csr(bits)?
+}
+/// Columns above 0 become 1. A missing entry stays off.
+priv fn csr_bits(x: Csr) -> Csr fails { Error } {
+    let indices: Vec<u64> = []
+    let data: Vec<f64> = []
+    let indptr: Vec<u64> = [0]
+    for i in 0..x.rows {
+        for p in x.indptr[i]..x.indptr[i + 1] {
+            if x.data[p] > 0.0 { indices.push(x.indices[p]); data.push(1.0) }
+        }
+        indptr.push(indices.len())
+    }
+    csr_matrix(x.rows, x.cols, move indptr, move indices, move data)?
+}
+pub fn GaussianNB.fit_csr(o: GaussianNB, x: Csr, y: [i64], sample_weight: Option<Vec<f64>> = .None) -> ScoreClassifier fails { Error } {
+    let (classes, codes) = two_or_more(y, x.rows)?
+    let sw = sample_weights(x.rows, sample_weight)?
+    let k = classes.len()
+    let n = x.cols
+    let mean: Vec<f64> = [0.0 for _ in 0..k * n]
+    let size: Vec<f64> = [0.0 for _ in 0..k]
+    for i in 0..x.rows {
+        size[codes[i]] += sw[i]
+        for p in x.indptr[i]..x.indptr[i + 1] { mean[codes[i] * n + x.indices[p]] += sw[i] * x.data[p] }
+    }
+    for c in 0..k { if size[c] > 0.0 { for j in 0..n { mean[c * n + j] /= size[c] } } }
+    let var: Vec<f64> = [0.0 for _ in 0..k * n]
+    for c in 0..k {
+        if size[c] == 0.0 { continue }
+        for j in 0..n { var[c * n + j] = size[c] * mean[c * n + j] * mean[c * n + j] }
+    }
+    for i in 0..x.rows {
+        let c = codes[i]
+        if size[c] == 0.0 { continue }
+        for p in x.indptr[i]..x.indptr[i + 1] {
+            let j = x.indices[p]
+            let at = c * n + j
+            let zero = mean[at] * mean[at]
+            let d = x.data[p] - mean[at]
+            var[at] += sw[i] * (d * d - zero)
+        }
+    }
+    for i in 0..var.len() { if size[i / n] > 0.0 { var[i] /= size[i / n] } }
+    let total: f64 = 0.0
+    for t in sw { total += t }
+    let widest: f64 = 0.0
+    for j in 0..n {
+        let sum: f64 = 0.0
+        let sq: f64 = 0.0
+        for i in 0..x.rows {
+            for p in x.indptr[i]..x.indptr[i + 1] {
+                if x.indices[p] == j { sum += x.data[p]; sq += x.data[p] * x.data[p] }
+            }
+        }
+        let mu = sum / x.rows.to_f64()
+        widest = std.f64.max(widest, sq / x.rows.to_f64() - mu * mu)
+    }
+    for i in 0..var.len() { var[i] += o.var_smoothing * widest }
+    let start: Vec<f64> = [size[c] / total for c in 0..k]
+    start = [p.ln() for p in start]
+    for i in 0..var.len() { start[i / n] -= 0.5 * (2.0 * std.f64.PI * var[i]).ln(); var[i] = 0.5 / var[i] }
+    ScoreClassifier { classes: move classes, kind: .Gauss { mean: move mean, var: move var, start: move start }, cols: n }
+}
+pub fn ComplementNB.fit_csr(o: ComplementNB, x: Csr, y: [i64], sample_weight: Option<Vec<f64>> = .None) -> ScoreClassifier fails { Error } {
+    let (classes, codes) = two_or_more(y, x.rows)?
+    let sw = sample_weights(x.rows, sample_weight)?
+    let k = classes.len()
+    let s: Vec<f64> = [0.0 for _ in 0..k * x.cols]
+    for i in 0..x.rows {
+        for p in x.indptr[i]..x.indptr[i + 1] {
+            need(x.data[p] >= 0.0, "x")?
+            s[codes[i] * x.cols + x.indices[p]] += sw[i] * x.data[p]
+        }
+    }
+    let total: Vec<f64> = [0.0 for _ in 0..x.cols]
+    for i in 0..s.len() { total[i % x.cols] += s[i] }
+    let w: Vec<f64> = []
+    for c in 0..k {
+        let all: f64 = 0.0
+        for j in 0..x.cols { all += total[j] + o.alpha - s[c * x.cols + j] }
+        for j in 0..x.cols { w.push(-((total[j] + o.alpha - s[c * x.cols + j]) / all).ln()) }
+    }
+    ScoreClassifier { classes: move classes, kind: .Linear { weight: move w, start: [0.0 for _ in 0..k] }, cols: x.cols }
+}
+pub fn BernoulliNB.fit_csr(o: BernoulliNB, x: Csr, y: [i64], sample_weight: Option<Vec<f64>> = .None) -> BernoulliModel fails { Error } {
+    let (classes, codes) = two_or_more(y, x.rows)?
+    let sw = sample_weights(x.rows, sample_weight)?
+    let k = classes.len()
+    let s: Vec<f64> = [0.0 for _ in 0..k * x.cols]
+    let mass: Vec<f64> = [0.0 for _ in 0..k]
+    for i in 0..x.rows {
+        mass[codes[i]] += sw[i]
+        for p in x.indptr[i]..x.indptr[i + 1] {
+            if x.data[p] > 0.0 { s[codes[i] * x.cols + x.indices[p]] += sw[i] }
+        }
+    }
+    let total: f64 = 0.0
+    for t in mass { total += t }
+    let w: Vec<f64> = []
+    let start: Vec<f64> = [(mass[c] / total).ln() for c in 0..k]
+    for c in 0..k { for j in 0..x.cols {
+        let p = (s[c * x.cols + j] + o.alpha) / (mass[c] + 2.0 * o.alpha)
+        w.push(p.ln() - (1.0 - p).ln())
+        start[c] += (1.0 - p).ln()
+    } }
+    BernoulliModel { model: ScoreClassifier { classes: move classes, kind: .Linear { weight: move w, start: move start }, cols: x.cols } }
+}
+pub fn SGDClassifier.fit_csr(o: SGDClassifier, x: Csr, y: [i64], sample_weight: Option<Vec<f64>> = .None) -> LinearClassifier fails { Error } {
+    need(o.alpha >= 0.0, "alpha")?
+    let _ = rate_ok(o.learning_rate, o.alpha, o.eta0)?
+    let (classes, codes) = two_or_more(y, x.rows)?
+    let sw = sample_weights(x.rows, sample_weight)?
+    let out = LinearClassifier { classes: move classes, coef: [], intercept: [] }
+    let first: u64 = if out.classes.len() == 2 { 1 } else { 0 }
+    let typw = if o.alpha > 0.0 { (1.0 / o.alpha.sqrt()).sqrt() } else { 0.0 }
+    let span = if o.learning_rate == .Optimal { optimal_span(o.alpha, clf_start_slope(o.loss, typw)) } else { 0.0 }
+    for k in first..out.classes.len() {
+        let w: Vec<f64> = [0.0 for _ in 0..x.cols]
+        let b: f64 = 0.0
+        let order_idx = [i for i in 0..x.rows]
+        let r = std.rand.seeded(o.shuffle ?? 0)
+        let t: f64 = 1.0
+        let pace = o.eta0
+        let best = std.f64.INFINITY
+        let stuck: u64 = 0
+        for _ in 0..o.max_iter {
+            if o.shuffle is .Some(_) { r.shuffle(mut order_idx) }
+            let epoch_loss: f64 = 0.0
+            for idx in order_idx {
+                let label = if codes[idx] == k { 1.0 } else { -1.0 }
+                let z = label * (csr_dot(x, idx, w) + b)
+                let dloss = match o.loss {
+                    .Hinge => if z < 1.0 { epoch_loss += sw[idx] * (1.0 - z); -sw[idx] * label } else { 0.0 }
+                    .LogLoss => { epoch_loss += sw[idx] * softplus(-z); -sw[idx] * label * sigmoid(-z) }
+                    .ModifiedHuber => {
+                        if z >= 1.0 { 0.0 }
+                        else if z >= -1.0 { epoch_loss += sw[idx] * (1.0 - z) * (1.0 - z); -sw[idx] * 2.0 * label * (1.0 - z) }
+                        else { epoch_loss += sw[idx] * -4.0 * z; -sw[idx] * 4.0 * label }
+                    }
+                }
+                let eta = step_eta(o.learning_rate, o.eta0, o.power_t, o.alpha, span, t, pace)
+                let decay = std.f64.max(0.0, 1.0 - eta * o.alpha)
+                for j in 0..x.cols { w[j] = decay * w[j] }
+                for p in x.indptr[idx]..x.indptr[idx + 1] { w[x.indices[p]] -= eta * dloss * x.data[p] }
+                if o.fit_intercept { b -= eta * dloss }
+                t += 1.0
+            }
+            let mass: f64 = 0.0
+            for s in sw { mass += s }
+            let avg = epoch_loss / mass
+            if avg > best - o.tol { stuck += 1 } else { stuck = 0 }
+            best = std.f64.min(best, avg)
+            if stuck >= 5 {
+                if o.learning_rate == .Adaptive && pace > 1e-6 { pace /= 5.0; stuck = 0 }
+                else { break }
+            }
+        }
+        out.coef.push(move w)
+        out.intercept.push(b)
+    }
+    move out
 }

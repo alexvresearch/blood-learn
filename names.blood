@@ -1,0 +1,223 @@
+/// Estimators whose scikit-learn names wrap the algorithms already in this package.
+namespace learn
+
+/// `ElasticNetCV`: picks `alpha` by unshuffled folds. The default mix is half lasso, half ridge.
+pub struct ElasticNetCV { pub alphas: Vec<f64>, pub cv: u64 = 5, pub l1_ratio: f64 = 0.5, pub fit_intercept: bool = true, pub max_iter: u64 = 1000, pub tol: f64 = 0.0001 }
+pub fn ElasticNetCV.fit(o: ElasticNetCV, x: arr.Array<f64>, y: [f64], sample_weight: Option<Vec<f64>> = .None) -> (LinearModel, f64) fails { Error } {
+    LassoCV { alphas: o.alphas.clone(), cv: o.cv, l1_ratio: o.l1_ratio, fit_intercept: o.fit_intercept, max_iter: o.max_iter, tol: o.tol }.fit(x, y, sample_weight)?
+}
+
+/// `ExtraTreesClassifier`: a forest of extremely random trees on every row.
+@derive(Copy)
+pub struct ExtraTreesClassifier {
+    pub n_estimators: u64 = 100, pub criterion: Criterion = .Gini, pub max_depth: u64 = 1000000, pub min_samples_split: u64 = 2,
+    pub min_samples_leaf: u64 = 1, pub max_features: MaxFeatures = .Sqrt, pub seed: u64 = 0,
+}
+pub fn ExtraTreesClassifier.fit(o: ExtraTreesClassifier, x: arr.Array<f64>, y: [i64], sample_weight: Option<Vec<f64>> = .None) -> TreeClassifier fails { Error } {
+    RandomForestClassifier {
+        n_estimators: o.n_estimators, criterion: o.criterion, max_depth: o.max_depth, min_samples_split: o.min_samples_split,
+        min_samples_leaf: o.min_samples_leaf, max_features: o.max_features, bootstrap: false, extra: true, seed: o.seed,
+    }.fit(x, y, sample_weight)?
+}
+/// `ExtraTreesRegressor`: the same forest for numbers.
+@derive(Copy)
+pub struct ExtraTreesRegressor {
+    pub n_estimators: u64 = 100, pub max_depth: u64 = 1000000, pub min_samples_split: u64 = 2, pub min_samples_leaf: u64 = 1,
+    pub max_features: MaxFeatures = .All, pub seed: u64 = 0,
+}
+pub fn ExtraTreesRegressor.fit(o: ExtraTreesRegressor, x: arr.Array<f64>, y: [f64], sample_weight: Option<Vec<f64>> = .None) -> TreeRegressor fails { Error } {
+    RandomForestRegressor {
+        n_estimators: o.n_estimators, max_depth: o.max_depth, min_samples_split: o.min_samples_split, min_samples_leaf: o.min_samples_leaf,
+        max_features: o.max_features, bootstrap: false, extra: true, seed: o.seed,
+    }.fit(x, y, sample_weight)?
+}
+
+/// `MaxAbsScaler`: divides each column by its largest size and keeps zeros.
+@derive(Copy)
+pub struct MaxAbsScaler {}
+pub fn MaxAbsScaler.fit(_o: MaxAbsScaler, x: arr.Array<f64>) -> Scaler fails { Error } { max_abs_scaler(x)? }
+
+/// `Normalizer`: scales each row to length 1.
+@derive(Copy)
+pub struct Normalizer { pub norm: Norm = .L2 }
+pub fn Normalizer.transform(o: Normalizer, x: arr.Array<f64>) -> arr.Array<f64> fails { Error } { normalize(x, o.norm)? }
+
+/// `Binarizer`: 1 where a value is above `threshold`.
+@derive(Copy)
+pub struct Binarizer { pub threshold: f64 = 0.0 }
+pub fn Binarizer.transform(o: Binarizer, x: arr.Array<f64>) -> arr.Array<f64> fails { Error } { binarize(x, o.threshold)? }
+
+/// `SimpleImputer`: fills NaN with a column statistic.
+@derive(Copy)
+pub struct SimpleImputer { pub strategy: Fill = .Mean }
+pub fn SimpleImputer.fit(o: SimpleImputer, x: arr.Array<f64>) -> Imputer fails { Error } { fit_imputer(x, o.strategy)? }
+
+/// `KNNImputer`: fills each gap from the nearest rows that have that column.
+@derive(Copy)
+pub struct KNNImputer { pub n_neighbors: u64 = 5 }
+pub struct FittedKNNImputer { priv known: arr.Array<f64>, pub n_neighbors: u64 }
+pub fn KNNImputer.fit(o: KNNImputer, x: arr.Array<f64>) -> FittedKNNImputer fails { Error } {
+    need(o.n_neighbors > 0, "n_neighbors")?
+    let _ = shape_holes(x)?
+    FittedKNNImputer { known: x.clone(), n_neighbors: o.n_neighbors }
+}
+pub fn FittedKNNImputer.transform(m: FittedKNNImputer, x: arr.Array<f64>) -> arr.Array<f64> fails { Error } {
+    knn_impute(m.known, x, m.n_neighbors)?
+}
+priv fn shape_holes(x: arr.Array<f64>) -> (u64, u64) fails { Error } {
+    let s = x.shape()
+    if s.len() != 2 || s[0] == 0 || s[1] == 0 { fail Error.BadShape }
+    (s[0], s[1])
+}
+
+/// `VarianceThreshold`: keeps columns whose variance is above `threshold`.
+@derive(Copy)
+pub struct VarianceThreshold { pub threshold: f64 = 0.0 }
+pub struct FittedVariance { pub columns: Vec<u64> }
+pub fn VarianceThreshold.fit(o: VarianceThreshold, x: arr.Array<f64>) -> FittedVariance fails { Error } {
+    need(o.threshold >= 0.0, "threshold")?
+    let columns = variance_threshold(x, o.threshold)?
+    need(columns.len() > 0, "threshold")?
+    FittedVariance { columns: move columns }
+}
+pub fn FittedVariance.transform(m: FittedVariance, x: arr.Array<f64>) -> arr.Array<f64> fails { Error } { take_columns(x, m.columns)? }
+
+/// `SelectKBest`: keeps the `k` columns with the highest scores. Classification uses the F test.
+@derive(Copy)
+pub struct SelectKBest { pub k: u64 = 10 }
+pub struct FittedSelect { pub columns: Vec<u64>, pub scores: Vec<f64> }
+pub fn SelectKBest.fit_class(o: SelectKBest, x: arr.Array<f64>, y: [i64]) -> FittedSelect fails { Error } {
+    let (scores, _) = f_classif(x, y)?
+    need(o.k > 0 && o.k <= scores.len(), "k")?
+    FittedSelect { columns: select_k_best(scores, o.k), scores: move scores }
+}
+pub fn SelectKBest.fit_regress(o: SelectKBest, x: arr.Array<f64>, y: [f64]) -> FittedSelect fails { Error } {
+    let (scores, _) = f_regression(x, y)?
+    need(o.k > 0 && o.k <= scores.len(), "k")?
+    FittedSelect { columns: select_k_best(scores, o.k), scores: move scores }
+}
+pub fn FittedSelect.transform(m: FittedSelect, x: arr.Array<f64>) -> arr.Array<f64> fails { Error } { take_columns(x, m.columns)? }
+
+/// `TruncatedSVD`: strongest directions, without taking the mean off.
+@derive(Copy)
+pub struct TruncatedSVD { pub n_components: u64 = 2 }
+pub fn TruncatedSVD.fit(o: TruncatedSVD, x: arr.Array<f64>) -> Projection fails { Error } { truncated_svd(x, o.n_components)? }
+
+/// `KernelPCA`: principal directions in the space of a kernel, on the training rows.
+@derive(Copy)
+pub struct KernelPCA { pub n_components: u64 = 2, pub kernel: Kernel = .Linear }
+pub fn KernelPCA.fit_transform(o: KernelPCA, x: arr.Array<f64>) -> arr.Array<f64> fails { Error } { kernel_pca(x, o.n_components, o.kernel)? }
+
+/// `NMF`: non-negative factors. The start is a fixed pattern, not scikit-learn's random draw.
+@derive(Copy)
+pub struct NMF { pub n_components: u64 = 2, pub max_iter: u64 = 200, pub tol: f64 = 0.0001 }
+pub fn NMF.fit_transform(o: NMF, x: arr.Array<f64>) -> (arr.Array<f64>, arr.Array<f64>) fails { Error } {
+    let (rows, cols) = table(x)?
+    need(o.n_components > 0 && o.n_components <= std.num.min(rows, cols), "n_components")?
+    for t in x.values() { need(t >= 0.0, "x")? }
+    let scale = mean_of(x.values()).sqrt() + 0.1
+    let w: Vec<f64> = [scale * (1.0 + ((i * 3 + 1) % 7).to_f64() / 7.0) for i in 0..rows * o.n_components]
+    let h: Vec<f64> = [scale * (1.0 + ((i * 5 + 2) % 5).to_f64() / 5.0) for i in 0..o.n_components * cols]
+    nmf(x, grid(move w, rows, o.n_components)?, grid(move h, o.n_components, cols)?, o.max_iter, o.tol)?
+}
+
+/// `FastICA`: independent signals. The start is the identity on the first components.
+@derive(Copy)
+pub struct FastICA { pub n_components: u64 = 2, pub max_iter: u64 = 200, pub tol: f64 = 0.0001 }
+pub fn FastICA.fit_transform(o: FastICA, x: arr.Array<f64>) -> arr.Array<f64> fails { Error } {
+    let (_, cols) = table(x)?
+    need(o.n_components > 0 && o.n_components <= cols, "n_components")?
+    let start: Vec<f64> = [if i / o.n_components == i % o.n_components { 1.0 } else { 0.0 } for i in 0..o.n_components * o.n_components]
+    fast_ica(x, grid(move start, o.n_components, o.n_components)?, o.max_iter, o.tol)?
+}
+
+/// `Isomap`: a layout that keeps distances along neighbour paths.
+@derive(Copy)
+pub struct Isomap { pub n_neighbors: u64 = 5, pub n_components: u64 = 2 }
+pub fn Isomap.fit_transform(o: Isomap, x: arr.Array<f64>) -> arr.Array<f64> fails { Error } { isomap(x, o.n_neighbors, o.n_components)? }
+
+/// `LocallyLinearEmbedding`: a layout that keeps each row as a mix of its neighbours.
+@derive(Copy)
+pub struct LocallyLinearEmbedding { pub n_neighbors: u64 = 5, pub n_components: u64 = 2, pub reg: f64 = 0.001 }
+pub fn LocallyLinearEmbedding.fit_transform(o: LocallyLinearEmbedding, x: arr.Array<f64>) -> arr.Array<f64> fails { Error } {
+    locally_linear_embedding(x, o.n_neighbors, o.n_components, o.reg)?
+}
+
+/// `SpectralEmbedding`: a layout from the slow ways heat spreads.
+@derive(Copy)
+pub struct SpectralEmbedding { pub n_components: u64 = 2, pub gamma: f64 = 1.0 }
+pub fn SpectralEmbedding.fit_transform(o: SpectralEmbedding, x: arr.Array<f64>) -> arr.Array<f64> fails { Error } { spectral_embedding(x, o.n_components, o.gamma)? }
+
+/// `KernelCenterer`: centres a square kernel matrix.
+@derive(Copy)
+pub struct KernelCenterer {}
+pub fn KernelCenterer.transform(_o: KernelCenterer, k: arr.Array<f64>) -> arr.Array<f64> fails { Error } { kernel_centerer(k)? }
+
+/// `GraphicalLasso`: a sparse inverse covariance.
+@derive(Copy)
+pub struct GraphicalLasso { pub alpha: f64 = 0.01, pub max_iter: u64 = 100, pub tol: f64 = 0.0001 }
+pub fn GraphicalLasso.fit(o: GraphicalLasso, x: arr.Array<f64>) -> (arr.Array<f64>, arr.Array<f64>) fails { Error } {
+    let cov = fit_covariance(x, .Empirical)?.covariance
+    graphical_lasso(cov, o.alpha, o.max_iter, o.tol)?
+}
+
+/// `KernelDensity`: log density from a Gaussian bump on every training row.
+@derive(Copy)
+pub struct KernelDensity { pub bandwidth: f64 = 1.0 }
+pub struct FittedDensity { priv x: arr.Array<f64>, pub bandwidth: f64 }
+pub fn KernelDensity.fit(o: KernelDensity, x: arr.Array<f64>) -> FittedDensity fails { Error } {
+    need(o.bandwidth > 0.0, "bandwidth")?
+    let _ = table(x)?
+    FittedDensity { x: x.clone(), bandwidth: o.bandwidth }
+}
+pub fn FittedDensity.score_samples(m: FittedDensity, points: arr.Array<f64>) -> Vec<f64> fails { Error } { kernel_density(m.x, points, m.bandwidth)? }
+
+/// `LocalOutlierFactor`: how much emptier each row's neighbourhood is than its neighbours'.
+@derive(Copy)
+pub struct LocalOutlierFactor { pub n_neighbors: u64 = 20 }
+pub fn LocalOutlierFactor.score(o: LocalOutlierFactor, x: arr.Array<f64>) -> Vec<f64> fails { Error } { local_outlier_factor(x, o.n_neighbors)? }
+pub fn LocalOutlierFactor.predict(o: LocalOutlierFactor, x: arr.Array<f64>) -> Vec<i64> fails { Error } {
+    [if s < -1.5 { -1 } else { 1 } for s in o.score(x)?]
+}
+
+/// `NearestNeighbors`: the training rows, for neighbour queries.
+@derive(Copy)
+pub struct NearestNeighbors { pub n_neighbors: u64 = 5, pub metric: Metric = .Euclidean }
+pub fn NearestNeighbors.fit(o: NearestNeighbors, x: arr.Array<f64>) -> Neighbors fails { Error } { nearest_neighbors(x, o.n_neighbors, o.metric)? }
+
+/// `LinearDiscriminantAnalysis`: one shared bell-curve shape, so the borders are straight.
+@derive(Copy)
+pub struct LinearDiscriminantAnalysis {}
+pub fn LinearDiscriminantAnalysis.fit(_o: LinearDiscriminantAnalysis, x: arr.Array<f64>, y: [i64], sample_weight: Option<Vec<f64>> = .None) -> ScoreClassifier fails { Error } {
+    fit_lda(x, y, sample_weight)?
+}
+/// `QuadraticDiscriminantAnalysis`: each class has its own bell-curve shape.
+@derive(Copy)
+pub struct QuadraticDiscriminantAnalysis { pub reg_param: f64 = 0.0 }
+pub fn QuadraticDiscriminantAnalysis.fit(o: QuadraticDiscriminantAnalysis, x: arr.Array<f64>, y: [i64]) -> ScoreClassifier fails { Error } {
+    fit_qda(x, y, o.reg_param)?
+}
+
+/// `MLPClassifier`: the network trained as a classifier.
+pub struct MLPClassifier { pub hidden_layer_sizes: Vec<u64> = [100], pub activation: Activation = .Relu, pub alpha: f64 = 0.0001, pub max_iter: u64 = 200, pub seed: u64 = 0 }
+pub fn MLPClassifier.fit(o: MLPClassifier, x: arr.Array<f64>, y: [i64]) -> MlpClassifier fails { Error } {
+    MLP { hidden_layer_sizes: o.hidden_layer_sizes.clone(), activation: o.activation, alpha: o.alpha, max_iter: o.max_iter, seed: o.seed }.fit_classifier(x, y)?
+}
+/// `MLPRegressor`: the same network trained on numbers.
+pub struct MLPRegressor { pub hidden_layer_sizes: Vec<u64> = [100], pub activation: Activation = .Relu, pub alpha: f64 = 0.0001, pub max_iter: u64 = 200, pub seed: u64 = 0 }
+pub fn MLPRegressor.fit(o: MLPRegressor, x: arr.Array<f64>, y: [f64]) -> MlpRegressor fails { Error } {
+    MLP { hidden_layer_sizes: o.hidden_layer_sizes.clone(), activation: o.activation, alpha: o.alpha, max_iter: o.max_iter, seed: o.seed }.fit_regressor(x, y)?
+}
+
+/// `OrthogonalMatchingPursuit`: keeps `n_nonzero_coefs` columns.
+@derive(Copy)
+pub struct OrthogonalMatchingPursuit { pub n_nonzero_coefs: u64 = 1, pub fit_intercept: bool = true }
+pub fn OrthogonalMatchingPursuit.fit(o: OrthogonalMatchingPursuit, x: arr.Array<f64>, y: [f64], sample_weight: Option<Vec<f64>> = .None) -> LinearModel fails { Error } {
+    need(o.fit_intercept, "fit_intercept")?
+    orthogonal_matching_pursuit(x, y, o.n_nonzero_coefs, sample_weight)?
+}
+
+/// `AdditiveChi2Sampler`: the existing sampler, under its scikit-learn name.
+@derive(Copy)
+pub struct AdditiveChi2Sampler { pub sample_steps: u64 = 2 }
+pub fn AdditiveChi2Sampler.transform(o: AdditiveChi2Sampler, x: arr.Array<f64>) -> arr.Array<f64> fails { Error } { additive_chi2_sampler(x, o.sample_steps)? }

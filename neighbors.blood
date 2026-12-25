@@ -326,11 +326,16 @@ pub fn KnnRegressor.predict(m: KnnRegressor, x: arr.Array<f64>) -> Vec<f64> need
 }
 /// Gives each row the label of the closest class mean.
 pub struct NearestCentroid { pub classes: Vec<i64>, pub centroids: arr.Array<f64> }
-pub fn fit_nearest_centroid(x: arr.Array<f64>, y: [i64]) -> NearestCentroid fails { Error } {
+pub fn fit_nearest_centroid(x: arr.Array<f64>, y: [i64], sample_weight: Option<Vec<f64>> = .None) -> NearestCentroid fails { Error } {
     let (rows, cols) = table(x)?
     let (classes, codes) = two_or_more(y, rows)?
+    let sw = sample_weights(rows, sample_weight)?
     let k = classes.len()
-    let (c, _) = centres(x.values(), cols, codes, k)
+    let c: Vec<f64> = [0.0 for _ in 0..k * cols]
+    let size: Vec<f64> = [0.0 for _ in 0..k]
+    let v = x.values()
+    for i in 0..rows { size[codes[i]] += sw[i]; for j in 0..cols { c[codes[i] * cols + j] += sw[i] * v[i * cols + j] } }
+    for i in 0..c.len() { if size[i / cols] > 0.0 { c[i] /= size[i / cols] } }
     NearestCentroid { classes: move classes, centroids: grid(move c, k, cols)? }
 }
 pub fn NearestCentroid.predict(m: NearestCentroid, x: arr.Array<f64>) -> Vec<i64> fails { Error } {
@@ -526,22 +531,31 @@ pub fn BernoulliModel.predict(m: BernoulliModel, x: arr.Array<f64>) -> Vec<i64> 
 
 /// Bell curves with one shared shape, which gives straight borders. Spreads are divided by the
 /// number of rows, as in scikit-learn 1.10; earlier versions took the classes off first.
-pub fn fit_lda(x: arr.Array<f64>, y: [i64]) -> ScoreClassifier fails { Error } {
+pub fn fit_lda(x: arr.Array<f64>, y: [i64], sample_weight: Option<Vec<f64>> = .None) -> ScoreClassifier fails { Error } {
     let (rows, n) = table(x)?
     let (classes, codes) = two_or_more(y, rows)?
+    let sw = sample_weights(rows, sample_weight)?
+    let mass: f64 = 0.0
+    for t in sw { mass += t }
     let k = classes.len()
     need(rows > k, "y")?
     let v = x.values()
-    let (mean, _) = centres(v, n, codes, k)
+    let mean: Vec<f64> = [0.0 for _ in 0..k * n]
+    let size: Vec<f64> = [0.0 for _ in 0..k]
+    for i in 0..rows { size[codes[i]] += sw[i]; for j in 0..n { mean[codes[i] * n + j] += sw[i] * v[i * n + j] } }
+    for c in 0..k { if size[c] > 0.0 { for j in 0..n { mean[c * n + j] /= size[c] } } }
     let s: Vec<f64> = [0.0 for _ in 0..n * n]
     for i in 0..rows {
         let d: Vec<f64> = [v[i * n + j] - mean[codes[i] * n + j] for j in 0..n]
-        for a in 0..n { for b in 0..n { s[a * n + b] += d[a] * d[b] / rows.to_f64() } }
+        for a in 0..n { for b in 0..n { s[a * n + b] += sw[i] * d[a] * d[b] / mass } }
     }
-    let l = cholesky(move s, n)?
+    let l = try { cholesky(s.clone(), n)? } catch { _ => {
+        for j in 0..n { s[j * n + j] += 1e-6 }
+        cholesky(move s, n)?
+    } }
     let w: Vec<f64> = []
     let start: Vec<f64> = []
-    let p = shares(codes, k)
+    let p: Vec<f64> = [size[c] / mass for c in 0..k]
     for c in 0..k {
         let m = mean[c * n..c * n + n]
         let q = backward(l, n, forward(l, n, m.to_vec()))

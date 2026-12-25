@@ -767,22 +767,25 @@ pub fn RandomTreesEmbedding.fit_transform(o: RandomTreesEmbedding, x: arr.Array<
 /// convex C-infinity smoothed IRLS with continuation on `eps`.
 @derive(Copy)
 pub struct QuantileRegressor { pub quantile: f64 = 0.5, pub alpha: f64 = 0.0, pub fit_intercept: bool = true, pub max_iter: u64 = 200 }
-pub fn QuantileRegressor.fit(o: QuantileRegressor, x: arr.Array<f64>, y: [f64]) -> LinearModel fails { Error } {
+pub fn QuantileRegressor.fit(o: QuantileRegressor, x: arr.Array<f64>, y: [f64], sample_weight: Option<Vec<f64>> = .None) -> LinearModel fails { Error } {
     need(o.quantile > 0.0 && o.quantile < 1.0, "quantile")?
     need(o.alpha >= 0.0, "alpha")?
     let (rows, cols) = table(x)?
     same_len(rows, y.len())?
     all_finite(y)?
+    let sw = sample_weights(rows, sample_weight)?
+    let mass: f64 = 0.0
+    for t in sw { mass += t }
     let m = cols + (if o.fit_intercept { 1u64 } else { 0u64 })
     let v = x.values()
     let w: Vec<f64> = [0.0 for _ in 0..m]
-    let ridge_pen = o.alpha * rows.to_f64() + 1e-10
+    let ridge_pen = o.alpha * mass + 1e-10
     let tilt = 2.0 * o.quantile - 1.0
     let bias: Vec<f64> = [0.0 for _ in 0..m]
     for i in 0..rows {
         let row = v[i * cols..i * cols + cols]
-        for j in 0..cols { bias[j] += tilt * row[j] }
-        if o.fit_intercept { bias[cols] += tilt }
+        for j in 0..cols { bias[j] += sw[i] * tilt * row[j] }
+        if o.fit_intercept { bias[cols] += sw[i] * tilt }
     }
     let inner = std.num.max(o.max_iter / 4, 50)
     for eps in [1e-1f64, 1e-2, 1e-3, 1e-5, 1e-7, 1e-9] {
@@ -795,7 +798,7 @@ pub fn QuantileRegressor.fit(o: QuantileRegressor, x: arr.Array<f64>, y: [f64]) 
                 let row = v[i * cols..i * cols + cols]
                 let pred = dot(row, w[0..cols]) + (if o.fit_intercept { w[cols] } else { 0.0 })
                 let r = y[i] - pred
-                let wt = 1.0 / (r * r + eps * eps).sqrt()
+                let wt = sw[i] / (r * r + eps * eps).sqrt()
                 for j in 0..cols {
                     let xj = wt * row[j]
                     b[j] += xj * y[i]

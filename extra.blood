@@ -182,8 +182,8 @@ priv fn walk(c: Centred, lasso: bool, stop: f64, steps: u64) -> Path fails { Err
 /// Least angle regression with at most `n_nonzero_coefs` columns.
 @derive(Copy)
 pub struct Lars { pub n_nonzero_coefs: u64 = 500, pub fit_intercept: bool = true }
-pub fn Lars.fit(o: Lars, x: arr.Array<f64>, y: [f64]) -> LinearModel fails { Error } {
-    let c = centre(x, y, o.fit_intercept)?
+pub fn Lars.fit(o: Lars, x: arr.Array<f64>, y: [f64], sample_weight: Option<Vec<f64>> = .None) -> LinearModel fails { Error } {
+    let c = if sample_weight is .None { centre(x, y, o.fit_intercept)? } else { centre_weighted(x, y, o.fit_intercept, sample_weights(x.shape()[0], sample_weight)?)? }
     let p = walk(c, false, 0.0, o.n_nonzero_coefs)?
     let w = p.coefs[p.coefs.len() - 1].clone()
     finish(c, move w)
@@ -191,9 +191,9 @@ pub fn Lars.fit(o: Lars, x: arr.Array<f64>, y: [f64]) -> LinearModel fails { Err
 /// The lasso, solved exactly by following its path.
 @derive(Copy)
 pub struct LassoLars { pub alpha: f64 = 1.0, pub fit_intercept: bool = true, pub max_iter: u64 = 500 }
-pub fn LassoLars.fit(o: LassoLars, x: arr.Array<f64>, y: [f64]) -> LinearModel fails { Error } {
+pub fn LassoLars.fit(o: LassoLars, x: arr.Array<f64>, y: [f64], sample_weight: Option<Vec<f64>> = .None) -> LinearModel fails { Error } {
     need(o.alpha >= 0.0, "alpha")?
-    let c = centre(x, y, o.fit_intercept)?
+    let c = if sample_weight is .None { centre(x, y, o.fit_intercept)? } else { centre_weighted(x, y, o.fit_intercept, sample_weights(x.shape()[0], sample_weight)?)? }
     let p = walk(c, true, o.alpha, o.max_iter)?
     let w = p.coefs[p.coefs.len() - 1].clone()
     finish(c, move w)
@@ -230,17 +230,19 @@ pub struct ARDRegression {
     pub max_iter: u64 = 300, pub tol: f64 = 0.001, pub alpha_1: f64 = 1e-6, pub alpha_2: f64 = 1e-6, pub lambda_1: f64 = 1e-6, pub lambda_2: f64 = 1e-6,
     pub threshold_lambda: f64 = 10000.0, pub fit_intercept: bool = true,
 }
-pub fn ARDRegression.fit(o: ARDRegression, x: arr.Array<f64>, y: [f64]) -> LinearModel fails { Error } {
-    let c = centre(x, y, o.fit_intercept)?
+pub fn ARDRegression.fit(o: ARDRegression, x: arr.Array<f64>, y: [f64], sample_weight: Option<Vec<f64>> = .None) -> LinearModel fails { Error } {
+    let sw = if sample_weight is .Some(_) { sample_weights(x.shape()[0], sample_weight)? } else { [] }
+    let c = if sw.is_empty() { centre(x, y, o.fit_intercept)? } else { centre_weighted(x, y, o.fit_intercept, sw.clone())? }
     if c.rows < 2 { fail Error.BadShape }
     let n = c.cols
+    let mass = if sw.is_empty() { c.rows.to_f64() } else { let s: f64 = 0.0; for t in sw { s += t }; s }
     let g = cross(c.a, n, nums([0.0 for _ in 0..n]), nums([1.0 for _ in 0..c.rows]))
     let xy: Vec<f64> = [0.0 for _ in 0..n]
     for i in 0..c.rows { for j in 0..n { xy[j] += c.a[i * n + j] * c.b[i] } }
     let middle = mean_of(c.b)
     let spread: f64 = 0.0
     for t in c.b { spread += (t - middle) * (t - middle) }
-    let alpha = 1.0 / (spread / c.rows.to_f64() + 2.220446049250313e-16)
+    let alpha = 1.0 / (spread / mass + 2.220446049250313e-16)
     let lambda: Vec<f64> = [1.0 for _ in 0..n]
     let w: Vec<f64> = [0.0 for _ in 0..n]
     let old: Vec<f64> = []
@@ -257,7 +259,7 @@ pub fn ARDRegression.fit(o: ARDRegression, x: arr.Array<f64>, y: [f64]) -> Linea
             free += t
             lambda[j] = (t + 2.0 * o.lambda_1) / (w[j] * w[j] + 2.0 * o.lambda_2)
         }
-        alpha = (c.rows.to_f64() - free + 2.0 * o.alpha_1) / (miss + 2.0 * o.alpha_2)
+        alpha = (mass - free + 2.0 * o.alpha_1) / (miss + 2.0 * o.alpha_2)
         let any = false
         for j in 0..n { if lambda[j] < o.threshold_lambda { any = true } else { w[j] = 0.0 } }
         if turn > 0 { let moved: f64 = 0.0; for j in 0..n { moved += (old[j] - w[j]).abs() }; if moved < o.tol { break } }
@@ -965,11 +967,14 @@ pub fn GaussianProcessClasses.predict(m: GaussianProcessClasses, x: arr.Array<f6
 @derive(Copy)
 pub enum Guess { Prior, MostFrequent, Uniform, Constant(i64) }
 pub struct DummyClassifier { pub classes: Vec<i64>, pub chances: Vec<f64> }
-pub fn fit_dummy_classifier(y: [i64], strategy: Guess = .Prior) -> DummyClassifier fails { Error } {
+pub fn fit_dummy_classifier(y: [i64], strategy: Guess = .Prior, sample_weight: Option<Vec<f64>> = .None) -> DummyClassifier fails { Error } {
     if y.is_empty() { fail Error.BadShape }
+    let sw = sample_weights(y.len(), sample_weight)?
+    let mass: f64 = 0.0
+    for t in sw { mass += t }
     let (names, codes) = classes_of(y)
     let p: Vec<f64> = [0.0 for _ in names]
-    for c in codes { p[c] += 1.0 / y.len().to_f64() }
+    for i in 0..codes.len() { p[codes[i]] += sw[i] / mass }
     let k = names.len()
     let only = match strategy { .Prior => return DummyClassifier { classes: move names, chances: move p }, .Uniform => return DummyClassifier { classes: move names, chances: [1.0 / k.to_f64() for _ in 0..k] }, .MostFrequent => argmax(p), .Constant(l) => find(names, l) }
     if strategy is .Constant(l) { need(only < k && names[only] == l, "strategy")? }
@@ -979,10 +984,31 @@ pub fn DummyClassifier.predict(m: DummyClassifier, rows: u64) -> Vec<i64> { let 
 @derive(Copy)
 pub enum Centre { Mean, Median, Quantile(f64), Constant(f64) }
 /// The one number a `DummyRegressor` answers with.
-pub fn fit_dummy_regressor(y: [f64], strategy: Centre = .Mean) -> f64 fails { Error } {
+pub fn fit_dummy_regressor(y: [f64], strategy: Centre = .Mean, sample_weight: Option<Vec<f64>> = .None) -> f64 fails { Error } {
     if y.is_empty() { fail Error.BadShape }
     all_finite(y)?
-    match strategy { .Mean => mean_of(y), .Median => median_of(y), .Quantile(q) => { need(q >= 0.0 && q <= 1.0, "strategy")?; quantile(sorted(y), q) }, .Constant(c) => c }
+    let sw = sample_weights(y.len(), sample_weight)?
+    let mass: f64 = 0.0
+    for t in sw { mass += t }
+    match strategy {
+        .Mean => { let s: f64 = 0.0; for i in 0..y.len() { s += sw[i] * y[i] }; s / mass }
+        .Median => weighted_quantile(y, sw, 0.5)
+        .Quantile(q) => { need(q >= 0.0 && q <= 1.0, "strategy")?; weighted_quantile(y, sw, q) }
+        .Constant(c) => c
+    }
+}
+priv fn weighted_quantile(y: [f64], sw: [f64], q: f64) -> f64 {
+    let line = [i for i in 0..y.len()]
+    std.slice.sort_by(mut line) { a, b => order(y[a], y[b]).then(a.cmp(b)) }
+    let mass: f64 = 0.0
+    for t in sw { mass += t }
+    let want = q * mass
+    let seen: f64 = 0.0
+    for i in line {
+        seen += sw[i]
+        if seen >= want { return y[i] }
+    }
+    y[line[line.len() - 1]]
 }
 /// `OneVsRestClassifier`: one yes-or-no model for every class. `score` fits on rows with labels 0 and 1
 /// and gives how sure it is of 1 for each row of `q`:

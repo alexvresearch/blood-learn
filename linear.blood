@@ -91,9 +91,11 @@ pub fn Ridge.fit(o: Ridge, x: arr.Array<f64>, y: [f64], sample_weight: Option<Ve
 /// Ridge with the `alpha` that best predicts each row from the others.
 pub struct RidgeCV { pub alphas: Vec<f64> = [0.1, 1.0, 10.0], pub fit_intercept: bool = true }
 /// Gives the model and the chosen `alpha`.
-pub fn RidgeCV.fit(o: RidgeCV, x: arr.Array<f64>, y: [f64]) -> (LinearModel, f64) fails { Error } {
-    let c = centre(x, y, o.fit_intercept)?
+pub fn RidgeCV.fit(o: RidgeCV, x: arr.Array<f64>, y: [f64], sample_weight: Option<Vec<f64>> = .None) -> (LinearModel, f64) fails { Error } {
+    let sw = if sample_weight is .Some(_) { sample_weights(x.shape()[0], sample_weight.clone())? } else { [] }
+    let c = if sample_weight is .None { centre(x, y, o.fit_intercept)? } else { centre_weighted(x, y, o.fit_intercept, sw.clone())? }
     let n = c.cols
+    let mass: f64 = if sw.is_empty() { c.rows.to_f64() } else { let s: f64 = 0.0; for t in sw { s += t }; s }
     let best: Option<(f64, f64)> = .None
     for alpha in o.alphas {
         need(alpha > 0.0, "alphas")?
@@ -104,7 +106,7 @@ pub fn RidgeCV.fit(o: RidgeCV, x: arr.Array<f64>, y: [f64]) -> (LinearModel, f64
             let row = c.a[i * n..i * n + n]
             let z = forward(l, n, row.to_vec())
             // How much a row's own answer pulls its prediction.
-            let own = dot(z, z) + (if o.fit_intercept { 1.0 / c.rows.to_f64() } else { 0.0 })
+            let own = dot(z, z) + (if o.fit_intercept { 1.0 / mass } else { 0.0 })
             let e = (c.b[i] - dot(row, w)) / (1.0 - own)
             miss += e * e
         }
@@ -112,7 +114,7 @@ pub fn RidgeCV.fit(o: RidgeCV, x: arr.Array<f64>, y: [f64]) -> (LinearModel, f64
         if better { best = .Some((miss, alpha)) }
     }
     let .Some(b) = best else { fail Error.BadOption { name: "alphas" } }
-    (Ridge { alpha: b.1, fit_intercept: o.fit_intercept }.fit(x, y)?, b.1)
+    (Ridge { alpha: b.1, fit_intercept: o.fit_intercept }.fit(x, y, sample_weight)?, b.1)
 }
 /// `a^T a + extra * I`
 priv fn gram(c: Centred, extra: f64) -> Vec<f64> {
@@ -188,7 +190,7 @@ priv fn gap(c: Centred, t: [f64], rest: [f64], w: [f64], l1: f64, l2: f64) -> f6
 }
 /// The `alpha` among `alphas` with the lowest squared error over `cv` unshuffled folds.
 pub struct LassoCV { pub alphas: Vec<f64>, pub cv: u64 = 5, pub l1_ratio: f64 = 1.0, pub fit_intercept: bool = true, pub max_iter: u64 = 1000, pub tol: f64 = 0.0001 }
-pub fn LassoCV.fit(o: LassoCV, x: arr.Array<f64>, y: [f64]) -> (LinearModel, f64) fails { Error } {
+pub fn LassoCV.fit(o: LassoCV, x: arr.Array<f64>, y: [f64], sample_weight: Option<Vec<f64>> = .None) -> (LinearModel, f64) fails { Error } {
     let (rows, _) = table(x)?
     let folds = KFold { n_splits: o.cv }.split(rows)?
     let best: Option<(f64, f64)> = .None
@@ -198,21 +200,25 @@ pub fn LassoCV.fit(o: LassoCV, x: arr.Array<f64>, y: [f64]) -> (LinearModel, f64
     for alpha in alphas {
         let one = ElasticNet { alpha, l1_ratio: o.l1_ratio, fit_intercept: o.fit_intercept, max_iter: o.max_iter, tol: o.tol }
         let miss: f64 = 0.0
-        for f in folds { miss += mean_squared_error(take(y, f.held), one.fit(take_rows(x, f.train)?, take(y, f.train))?.predict(take_rows(x, f.held)?)?)? }
+        for f in folds {
+            let tw: Option<Vec<f64>> = if sample_weight is .Some(s) { .Some(take(s, f.train)) } else { .None }
+            miss += mean_squared_error(take(y, f.held), one.fit(take_rows(x, f.train)?, take(y, f.train), tw)?.predict(take_rows(x, f.held)?)?)?
+        }
         let better = if best is .Some(b) { miss < b.0 } else { true }
         if better { best = .Some((miss, alpha)) }
     }
     let .Some(b) = best else { fail Error.BadOption { name: "alphas" } }
-    (ElasticNet { alpha: b.1, l1_ratio: o.l1_ratio, fit_intercept: o.fit_intercept, max_iter: o.max_iter, tol: o.tol }.fit(x, y)?, b.1)
+    (ElasticNet { alpha: b.1, l1_ratio: o.l1_ratio, fit_intercept: o.fit_intercept, max_iter: o.max_iter, tol: o.tol }.fit(x, y, sample_weight)?, b.1)
 }
 
 /// Ridge that works out its own penalty and the noise from the data.
 @derive(Copy)
 pub struct BayesianRidge { pub max_iter: u64 = 300, pub tol: f64 = 0.001, pub fit_intercept: bool = true }
-pub fn BayesianRidge.fit(o: BayesianRidge, x: arr.Array<f64>, y: [f64]) -> LinearModel fails { Error } {
-    let c = centre(x, y, o.fit_intercept)?
+pub fn BayesianRidge.fit(o: BayesianRidge, x: arr.Array<f64>, y: [f64], sample_weight: Option<Vec<f64>> = .None) -> LinearModel fails { Error } {
+    let sw = if sample_weight is .Some(_) { sample_weights(x.shape()[0], sample_weight)? } else { [] }
+    let c = if sw.is_empty() { centre(x, y, o.fit_intercept)? } else { centre_weighted(x, y, o.fit_intercept, sw.clone())? }
     let n = c.cols
-    let rows = c.rows.to_f64()
+    let rows = if sw.is_empty() { c.rows.to_f64() } else { let s: f64 = 0.0; for t in sw { s += t }; s }
     let (values, vectors) = symmetric_eigen(gram(c, 0.0), n)?
     let q: Vec<f64> = pull(c)
     let along: Vec<f64> = [dot(vectors[k * n..k * n + n], q) for k in 0..n]
@@ -716,8 +722,8 @@ pub fn LinearSVR.fit(o: LinearSVR, x: arr.Array<f64>, y: [f64], sample_weight: O
     LinearModel { coef: move w, intercept }
 }
 /// Adds one column at a time, always the one that explains most of what is left.
-pub fn orthogonal_matching_pursuit(x: arr.Array<f64>, y: [f64], n_nonzero_coefs: u64) -> LinearModel fails { Error } {
-    let c = centre(x, y, true)?
+pub fn orthogonal_matching_pursuit(x: arr.Array<f64>, y: [f64], n_nonzero_coefs: u64, sample_weight: Option<Vec<f64>> = .None) -> LinearModel fails { Error } {
+    let c = if sample_weight is .None { centre(x, y, true)? } else { centre_weighted(x, y, true, sample_weights(x.shape()[0], sample_weight)?)? }
     need(n_nonzero_coefs > 0 && n_nonzero_coefs <= c.cols, "n_nonzero_coefs")?
     let g = gram(c, 0.0)
     let xy = pull(c)
@@ -773,4 +779,89 @@ pub fn Perceptron.fit(o: Perceptron, x: arr.Array<f64>, y: [i64], sample_weight:
         out.intercept.push(b)
     }
     move out
+}
+/// Passive-aggressive steps: a wrong row moves the border just far enough, capped by `c`.
+@derive(Copy)
+pub struct PassiveAggressiveClassifier {
+    pub c: f64 = 1.0, pub fit_intercept: bool = true, pub max_iter: u64 = 1000, pub tol: f64 = 0.001, pub shuffle: Option<u64> = .Some(0),
+}
+pub fn PassiveAggressiveClassifier.fit(o: PassiveAggressiveClassifier, x: arr.Array<f64>, y: [i64], sample_weight: Option<Vec<f64>> = .None) -> LinearClassifier fails { Error } {
+    need(o.c > 0.0, "c")?
+    need(o.tol > 0.0, "tol")?
+    let (rows, cols) = table(x)?
+    let (classes, codes) = two_or_more(y, rows)?
+    let sw = sample_weights(rows, sample_weight)?
+    let out = LinearClassifier { classes: move classes, coef: [], intercept: [] }
+    let v = x.values()
+    let first: u64 = if out.classes.len() == 2 { 1 } else { 0 }
+    for k in first..out.classes.len() {
+        let w: Vec<f64> = [0.0 for _ in 0..cols]
+        let b: f64 = 0.0
+        let order_idx = [i for i in 0..rows]
+        let r = std.rand.seeded(o.shuffle ?? 0)
+        let best = std.f64.INFINITY
+        let stuck: u64 = 0
+        for _ in 0..o.max_iter {
+            if o.shuffle is .Some(_) { r.shuffle(mut order_idx) }
+            let loss: f64 = 0.0
+            for i in order_idx {
+                let row = v[i * cols..i * cols + cols]
+                let label = if codes[i] == k { 1.0 } else { -1.0 }
+                let short = 1.0 - label * (dot(row, w) + b)
+                if short <= 0.0 { continue }
+                loss += sw[i] * short
+                let size = dot(row, row) + (if o.fit_intercept { 1.0 } else { 0.0 })
+                let tau = std.f64.min(o.c * sw[i], if size > 0.0 { short / size } else { 0.0 })
+                for j in 0..cols { w[j] += tau * label * row[j] }
+                if o.fit_intercept { b += tau * label }
+            }
+            if loss > best - o.tol { stuck += 1 } else { stuck = 0 }
+            best = std.f64.min(best, loss)
+            if stuck >= 5 { break }
+        }
+        out.coef.push(move w)
+        out.intercept.push(b)
+    }
+    move out
+}
+/// Passive-aggressive regression: misses outside `epsilon` move the line, capped by `c`.
+@derive(Copy)
+pub struct PassiveAggressiveRegressor {
+    pub c: f64 = 1.0, pub epsilon: f64 = 0.1, pub fit_intercept: bool = true, pub max_iter: u64 = 1000, pub tol: f64 = 0.001, pub shuffle: Option<u64> = .Some(0),
+}
+pub fn PassiveAggressiveRegressor.fit(o: PassiveAggressiveRegressor, x: arr.Array<f64>, y: [f64], sample_weight: Option<Vec<f64>> = .None) -> LinearModel fails { Error } {
+    need(o.c > 0.0, "c")?
+    need(o.epsilon >= 0.0, "epsilon")?
+    need(o.tol > 0.0, "tol")?
+    let (rows, cols) = table(x)?
+    same_len(rows, y.len())?
+    all_finite(y)?
+    let sw = sample_weights(rows, sample_weight)?
+    let v = x.values()
+    let w: Vec<f64> = [0.0 for _ in 0..cols]
+    let b: f64 = 0.0
+    let order_idx = [i for i in 0..rows]
+    let r = std.rand.seeded(o.shuffle ?? 0)
+    let best = std.f64.INFINITY
+    let stuck: u64 = 0
+    for _ in 0..o.max_iter {
+        if o.shuffle is .Some(_) { r.shuffle(mut order_idx) }
+        let loss: f64 = 0.0
+        for i in order_idx {
+            let row = v[i * cols..i * cols + cols]
+            let err = y[i] - (dot(row, w) + b)
+            let short = err.abs() - o.epsilon
+            if short <= 0.0 { continue }
+            loss += sw[i] * short
+            let size = dot(row, row) + (if o.fit_intercept { 1.0 } else { 0.0 })
+            let tau = std.f64.min(o.c * sw[i], if size > 0.0 { short / size } else { 0.0 })
+            let step = if err > 0.0 { tau } else { 0.0 - tau }
+            for j in 0..cols { w[j] += step * row[j] }
+            if o.fit_intercept { b += step }
+        }
+        if loss > best - o.tol { stuck += 1 } else { stuck = 0 }
+        best = std.f64.min(best, loss)
+        if stuck >= 5 { break }
+    }
+    LinearModel { coef: move w, intercept: b }
 }

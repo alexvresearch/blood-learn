@@ -13,10 +13,11 @@ pub struct MiniBatchKMeans {
     pub seed: u64 = 0,
 }
 
-pub fn MiniBatchKMeans.fit(o: MiniBatchKMeans, x: arr.Array<f64>) -> KMeansModel fails { Error } {
+pub fn MiniBatchKMeans.fit(o: MiniBatchKMeans, x: arr.Array<f64>, sample_weight: Option<Vec<f64>> = .None) -> KMeansModel fails { Error } {
     let (rows, cols) = table(x)?
     need(o.n_clusters >= 1 && o.n_clusters <= rows, "n_clusters")?
     need(o.batch_size >= 1, "batch_size")?
+    let sw = sample_weights(rows, sample_weight)?
     let v = x.values()
     let k = o.n_clusters
     let r = std.rand.seeded(o.seed)
@@ -41,8 +42,9 @@ pub fn MiniBatchKMeans.fit(o: MiniBatchKMeans, x: arr.Array<f64>) -> KMeansModel
         for p in 0..idx.len() {
             let i = idx[p]
             let c = nearest[p]
-            counts[c] += 1.0
-            let eta = 1.0 / counts[c]
+            if sw[i] == 0.0 { continue }
+            counts[c] += sw[i]
+            let eta = sw[i] / counts[c]
             for j in 0..cols {
                 centers[c * cols + j] = (1.0 - eta) * centers[c * cols + j] + eta * v[i * cols + j]
             }
@@ -59,7 +61,7 @@ pub fn MiniBatchKMeans.fit(o: MiniBatchKMeans, x: arr.Array<f64>) -> KMeansModel
             if d < best_d { best_d = d; best_c = c }
         }
         labels.push(best_c.to_i64())
-        inertia += best_d
+        inertia += sw[i] * best_d
     }
     KMeansModel { centers: grid(move centers, k, cols)?, labels: move labels, inertia, n_iter: iters }
 }
@@ -468,30 +470,34 @@ pub fn SgdOneClassModel.predict(m: SgdOneClassModel, x: arr.Array<f64>) -> Vec<i
 /// errors / lower bound on fraction of support vectors).
 @derive(Copy)
 pub struct NuSVR { pub nu: f64 = 0.5, pub c: f64 = 1.0, pub kernel: Option<Kernel> = .None, pub tol: f64 = 0.001 }
-pub fn NuSVR.fit(o: NuSVR, x: arr.Array<f64>, y: [f64]) -> KernelModel fails { Error } {
+pub fn NuSVR.fit(o: NuSVR, x: arr.Array<f64>, y: [f64], sample_weight: Option<Vec<f64>> = .None) -> KernelModel fails { Error } {
     need(o.nu > 0.0 && o.nu <= 1.0, "nu")?
     need(o.c > 0.0, "c")?
     need(o.tol > 0.0, "tol")?
     let (n, _) = table(x)?
     same_len(n, y.len())?
     all_finite(y)?
+    let sw = sample_weights(n, sample_weight)?
+    let mass: f64 = 0.0
+    for t in sw { mass += t }
     let kernel = if o.kernel is .Some(k) { k } else { Kernel.Rbf { gamma: gamma_scale(x)? } }
     let all = kernel_matrix(x, x, kernel)?
     let q = all.values()
     // Dual: min 0.5 (a - a*)^T Q (a - a*) - y^T (a - a*)
-    // s.t. sum(a - a*) = 0, sum(a + a*) = C * n * nu, 0 <= a_i, a*_i <= C.
+    // s.t. sum(a - a*) = 0, sum(a + a*) = C * mass * nu, 0 <= a_i, a*_i <= C * weight.
     let m = 2 * n
     let s: Vec<f64> = [if i < n { 1.0 } else { -1.0 } for i in 0..m]
     let p: Vec<f64> = [if i < n { -y[i] } else { y[i - n] } for i in 0..m]
-    let target = o.c * n.to_f64() * o.nu / 2.0
+    let cap: Vec<f64> = [o.c * sw[i % n] for i in 0..m]
+    let target = o.c * mass * o.nu / 2.0
     let a: Vec<f64> = [0.0 for _ in 0..m]
     let rem_pos = target
     let rem_neg = target
     for i in 0..n {
-        let take_p = std.f64.min(o.c, rem_pos)
+        let take_p = std.f64.min(cap[i], rem_pos)
         a[i] = take_p
         rem_pos -= take_p
-        let take_n = std.f64.min(o.c, rem_neg)
+        let take_n = std.f64.min(cap[i + n], rem_neg)
         a[i + n] = take_n
         rem_neg -= take_n
     }
@@ -512,7 +518,7 @@ pub fn NuSVR.fit(o: NuSVR, x: arr.Array<f64>, y: [f64]) -> KernelModel fails { E
         let jp = NOWHERE
         for t in 0..n {
             let v = -g[t]
-            if a[t] < o.c && v > max_gp { max_gp = v; ip = t }
+            if a[t] < cap[t] && v > max_gp { max_gp = v; ip = t }
             if a[t] > 0.0 && v < min_gp { min_gp = v; jp = t }
         }
         if ip != NOWHERE && jp != NOWHERE { gap_p = max_gp - min_gp; best_ip = ip; best_jp = jp }
@@ -523,7 +529,7 @@ pub fn NuSVR.fit(o: NuSVR, x: arr.Array<f64>, y: [f64]) -> KernelModel fails { E
         for t in n..m {
             let v = g[t]
             if a[t] > 0.0 && v > max_gn { max_gn = v; ineg = t }
-            if a[t] < o.c && v < min_gn { min_gn = v; jneg = t }
+            if a[t] < cap[t] && v < min_gn { min_gn = v; jneg = t }
         }
         let gap_n = if ineg != NOWHERE && jneg != NOWHERE { max_gn - min_gn } else { -std.f64.INFINITY }
         if std.f64.max(gap_p, gap_n) < o.tol {
@@ -532,8 +538,8 @@ pub fn NuSVR.fit(o: NuSVR, x: arr.Array<f64>, y: [f64]) -> KernelModel fails { E
             let cnt_p: f64 = 0.0
             let sum_n: f64 = 0.0
             let cnt_n: f64 = 0.0
-            for t in 0..n { if a[t] > 0.0 && a[t] < o.c { sum_p += g[t]; cnt_p += 1.0 } }
-            for t in n..m { if a[t] > 0.0 && a[t] < o.c { sum_n += -g[t]; cnt_n += 1.0 } }
+            for t in 0..n { if a[t] > 0.0 && a[t] < cap[t] { sum_p += g[t]; cnt_p += 1.0 } }
+            for t in n..m { if a[t] > 0.0 && a[t] < cap[t] { sum_n += -g[t]; cnt_n += 1.0 } }
             let r1 = if cnt_p > 0.0 { sum_p / cnt_p } else { 0.0 }
             let r2 = if cnt_n > 0.0 { sum_n / cnt_n } else { 0.0 }
             return KernelModel { x: x.clone(), kernel, dual: [a[i] - a[i + n] for i in 0..n], intercept: -(r1 + r2) / 2.0 }
@@ -548,7 +554,7 @@ pub fn NuSVR.fit(o: NuSVR, x: arr.Array<f64>, y: [f64]) -> KernelModel fails { E
         let ai = a[i]
         let aj = a[j]
         let d = if use_pos { (g[j] - g[i]) / denom } else { (g[i] - g[j]) / denom }
-        let room = if use_pos { std.f64.min(o.c - ai, aj) } else { std.f64.min(ai, o.c - aj) }
+        let room = if use_pos { std.f64.min(cap[i] - ai, aj) } else { std.f64.min(ai, cap[j] - aj) }
         d = std.f64.clamp(d, 0.0, room)
         if use_pos { a[i] = ai + d; a[j] = aj - d } else { a[i] = ai - d; a[j] = aj + d }
         let di = s[i] * (a[i] - ai)

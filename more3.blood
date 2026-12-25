@@ -13,11 +13,12 @@ namespace learn
 @derive(Copy)
 pub struct NuSVC { pub nu: f64 = 0.5, pub kernel: Option<Kernel> = .None, pub tol: f64 = 0.001 }
 
-pub fn NuSVC.fit(o: NuSVC, x: arr.Array<f64>, y: [i64]) -> SvcModel fails { Error } {
+pub fn NuSVC.fit(o: NuSVC, x: arr.Array<f64>, y: [i64], sample_weight: Option<Vec<f64>> = .None) -> SvcModel fails { Error } {
     need(o.nu > 0.0 && o.nu <= 1.0, "nu")?
     need(o.tol > 0.0, "tol")?
     let (rows, _) = table(x)?
     let (classes, codes) = two_or_more(y, rows)?
+    let sw = sample_weights(rows, sample_weight)?
     let kernel = if o.kernel is .Some(k) { k } else { Kernel.Rbf { gamma: gamma_scale(x)? } }
     let all = kernel_matrix(x, x, kernel)?
     let q = all.values()
@@ -27,17 +28,21 @@ pub fn NuSVC.fit(o: NuSVC, x: arr.Array<f64>, y: [i64]) -> SvcModel fails { Erro
             let line = [i for i in 0..rows if codes[i] == a]
             let n_pos = line.len()
             for i in 0..rows { if codes[i] == b { line.push(i) } }
-            let n_neg = line.len() - n_pos
             let n = line.len()
-            let target = o.nu * n.to_f64() / 2.0
-            need(target <= std.num.min(n_pos, n_neg).to_f64(), "nu")?
+            let cap: Vec<f64> = [sw[line[i]] for i in 0..n]
+            let mass_p: f64 = 0.0
+            let mass_n: f64 = 0.0
+            for i in 0..n_pos { mass_p += cap[i] }
+            for i in n_pos..n { mass_n += cap[i] }
+            let target = o.nu * (mass_p + mass_n) / 2.0
+            need(target <= std.f64.min(mass_p, mass_n), "nu")?
             let s: Vec<f64> = [if i < n_pos { 1.0 } else { -1.0 } for i in 0..n]
-            // Initialize alpha with sum(alpha+) = sum(alpha-) = nu * n / 2 in [0, 1].
+            // Initialize alpha with sum(alpha+) = sum(alpha-) = nu * mass / 2 in [0, weight].
             let w: Vec<f64> = [0.0 for _ in 0..n]
             let rem_p = target
-            for i in 0..n_pos { let t = std.f64.min(1.0, rem_p); w[i] = t; rem_p -= t }
+            for i in 0..n_pos { let t = std.f64.min(cap[i], rem_p); w[i] = t; rem_p -= t }
             let rem_n = target
-            for i in n_pos..n { let t = std.f64.min(1.0, rem_n); w[i] = t; rem_n -= t }
+            for i in n_pos..n { let t = std.f64.min(cap[i], rem_n); w[i] = t; rem_n -= t }
             let g: Vec<f64> = [0.0 for _ in 0..n]
             for i in 0..n {
                 for j in 0..n {
@@ -53,7 +58,7 @@ pub fn NuSVC.fit(o: NuSVC, x: arr.Array<f64>, y: [i64]) -> SvcModel fails { Erro
                 let min_p = std.f64.INFINITY
                 for t in 0..n_pos {
                     let v = -g[t]
-                    if w[t] < 1.0 && v > max_p { max_p = v; ip = t }
+                    if w[t] < cap[t] && v > max_p { max_p = v; ip = t }
                     if w[t] > 0.0 && v < min_p { min_p = v; jp = t }
                 }
                 let ineg = NOWHERE
@@ -63,7 +68,7 @@ pub fn NuSVC.fit(o: NuSVC, x: arr.Array<f64>, y: [i64]) -> SvcModel fails { Erro
                 for t in n_pos..n {
                     let v = g[t]
                     if w[t] > 0.0 && v > max_n { max_n = v; ineg = t }
-                    if w[t] < 1.0 && v < min_n { min_n = v; jneg = t }
+                    if w[t] < cap[t] && v < min_n { min_n = v; jneg = t }
                 }
                 let gap_p = if ip != NOWHERE && jp != NOWHERE { max_p - min_p } else { -std.f64.INFINITY }
                 let gap_n = if ineg != NOWHERE && jneg != NOWHERE { max_n - min_n } else { -std.f64.INFINITY }
@@ -72,8 +77,8 @@ pub fn NuSVC.fit(o: NuSVC, x: arr.Array<f64>, y: [i64]) -> SvcModel fails { Erro
                     let cnt_p: f64 = 0.0
                     let sum_n: f64 = 0.0
                     let cnt_n: f64 = 0.0
-                    for t in 0..n_pos { if w[t] > 0.0 && w[t] < 1.0 { sum_p += g[t]; cnt_p += 1.0 } }
-                    for t in n_pos..n { if w[t] > 0.0 && w[t] < 1.0 { sum_n += -g[t]; cnt_n += 1.0 } }
+                    for t in 0..n_pos { if w[t] > 0.0 && w[t] < cap[t] { sum_p += g[t]; cnt_p += 1.0 } }
+                    for t in n_pos..n { if w[t] > 0.0 && w[t] < cap[t] { sum_n += -g[t]; cnt_n += 1.0 } }
                     let r1 = if cnt_p > 0.0 { sum_p / cnt_p } else { 0.5 * (if max_p.is_finite() { -max_p } else { 0.0 } + if min_p.is_finite() { -min_p } else { 0.0 }) }
                     let r2 = if cnt_n > 0.0 { sum_n / cnt_n } else { 0.5 * (if max_n.is_finite() { -max_n } else { 0.0 } + if min_n.is_finite() { -min_n } else { 0.0 }) }
                     rho = (r1 - r2) / 2.0
@@ -90,7 +95,7 @@ pub fn NuSVC.fit(o: NuSVC, x: arr.Array<f64>, y: [i64]) -> SvcModel fails { Erro
                 let wi = w[i]
                 let wj = w[j]
                 let d = if use_pos { (g[j] - g[i]) / denom } else { (g[i] - g[j]) / denom }
-                let room = if use_pos { std.f64.min(1.0 - wi, wj) } else { std.f64.min(wi, 1.0 - wj) }
+                let room = if use_pos { std.f64.min(cap[i] - wi, wj) } else { std.f64.min(wi, cap[j] - wj) }
                 d = std.f64.clamp(d, 0.0, room)
                 if use_pos { w[i] = wi + d; w[j] = wj - d } else { w[i] = wi - d; w[j] = wj + d }
                 let di = s[i] * (w[i] - wi)

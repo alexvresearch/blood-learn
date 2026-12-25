@@ -267,20 +267,25 @@ pub fn RadiusNeighbors.regress(o: RadiusNeighbors, x: arr.Array<f64>, y: [f64], 
 }
 /// Naive Bayes for columns of category numbers 0, 1, 2 and up.
 pub struct CategoricalNB { pub classes: Vec<i64>, priv start: Vec<f64>, priv tables: Vec<Vec<f64>> }
-pub fn fit_categorical_nb(x: arr.Array<f64>, y: [i64], alpha: f64 = 1.0) -> CategoricalNB fails { Error } {
+pub fn fit_categorical_nb(x: arr.Array<f64>, y: [i64], alpha: f64 = 1.0, sample_weight: Option<Vec<f64>> = .None) -> CategoricalNB fails { Error } {
     let (rows, cols) = table(x)?
     let (classes, codes) = two_or_more(y, rows)?
+    let sw = sample_weights(rows, sample_weight)?
+    let mass: f64 = 0.0
+    for t in sw { mass += t }
     let k = classes.len()
     for t in x.values() { need(t >= 0.0 && t < 1e6 && t.floor() == t, "x")? }
-    let share = shares(codes, k)
+    let size: Vec<f64> = [0.0 for _ in 0..k]
+    for i in 0..rows { size[codes[i]] += sw[i] }
+    let share: Vec<f64> = [size[c] / mass for c in 0..k]
     let tables: Vec<Vec<f64>> = []
     for j in 0..cols {
         let c = column(x, j)
         let many: u64 = 0
         for t in c { many = std.num.max(many, t.to_u64() + 1) }
         let s: Vec<f64> = [alpha for _ in 0..k * many]
-        for i in 0..rows { s[codes[i] * many + c[i].to_u64()] += 1.0 }
-        tables.push([(s[i] / (share[i / many] * rows.to_f64() + alpha * many.to_f64())).ln() for i in 0..k * many])
+        for i in 0..rows { s[codes[i] * many + c[i].to_u64()] += sw[i] }
+        tables.push([(s[i] / (share[i / many] * mass + alpha * many.to_f64())).ln() for i in 0..k * many])
     }
     CategoricalNB { classes: move classes, start: [p.ln() for p in share], tables: move tables }
 }

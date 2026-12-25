@@ -769,3 +769,65 @@ test "sparse tables, sample weights and leaf-limited histogram growth" {
     assert close_all(pois.predict(take_rows(x, [0, 1, 2, 3])?)?, pois4.predict(take_rows(x, [0, 1, 2, 3])?)?, 1e-4)
     }
 }
+
+test "sample weights, sparse multiclass scores and named estimators" {
+    provide { std.tasks.PoolTasks } {
+    let x = grid([
+        0.0, 0.2, 0.1, 1.0, 1.2, 0.0, 0.0, 1.1, 8.0, 7.5, 8.2, 0.4, 0.3, 7.8, 0.2,
+    ], 5, 3)?
+    let y3: [i64] = [0, 0, 1, 2, 2]
+    let yr: [f64] = [0.0, 0.2, 1.0, 2.0, 1.8]
+    let w: Vec<f64> = [1.0, 1.0, 1.0, 1.0, 0.0]
+    let sparse = dense_to_csr(x)?
+    let multi = LogisticRegression { c: 1.0, tol: 1e-8 }.fit_csr(sparse, y3)?
+    let multi_dense = LogisticRegression { c: 1.0, tol: 1e-8 }.fit(x, y3)?
+    assert same_labels(multi.predict_csr(sparse)?, multi_dense.predict(x)?)
+    assert close_all(multi.predict_proba_csr(sparse)?.values().to_vec(), multi_dense.predict_proba(x)?.values().to_vec(), 1e-5)
+    let gauss = GaussianNB {}.fit(x, y3)?
+    let gauss_s = GaussianNB {}.fit_csr(sparse, y3)?
+    assert same_labels(gauss_s.predict_csr(sparse)?, gauss.predict(x)?)
+    let counts = grid([2.0, 0.0, 1.0, 1.0, 3.0, 0.0, 0.0, 2.0, 2.0, 0.0, 0.0, 4.0, 1.0, 0.0, 3.0], 5, 3)?
+    let count_s = dense_to_csr(counts)?
+    assert same_labels(ComplementNB {}.fit_csr(count_s, y3)?.predict_csr(count_s)?, ComplementNB {}.fit(counts, y3)?.predict(counts)?)
+    let bern = BernoulliNB {}.fit(counts, y3)?
+    let bern_s = BernoulliNB {}.fit_csr(count_s, y3)?
+    assert same_labels(bern_s.predict_csr(count_s)?, bern.predict(counts)?)
+    let svc = SVC { c: 1.0, kernel: .Some(.Linear), tol: 1e-4 }.fit(x, y3, .Some(w.clone()))?
+    let svc4 = SVC { c: 1.0, kernel: .Some(.Linear), tol: 1e-4 }.fit(take_rows(x, [0, 1, 2, 3])?, y3[0..4])?
+    assert same_labels(svc.predict(take_rows(x, [0, 1, 2, 3])?)?, svc4.predict(take_rows(x, [0, 1, 2, 3])?)?)
+    let svr = SVR { c: 1.0, epsilon: 0.05, kernel: .Some(.Linear), tol: 1e-4 }.fit(x, yr, .Some(w.clone()))?
+    let svr4 = SVR { c: 1.0, epsilon: 0.05, kernel: .Some(.Linear), tol: 1e-4 }.fit(take_rows(x, [0, 1, 2, 3])?, yr[0..4])?
+    assert close_all(svr.predict(take_rows(x, [0, 1, 2, 3])?)?, svr4.predict(take_rows(x, [0, 1, 2, 3])?)?, 1e-3)
+    let kr = KernelRidge { alpha: 0.5, kernel: .Linear }.fit(x, yr, .Some(w.clone()))?
+    let kr4 = KernelRidge { alpha: 0.5, kernel: .Linear }.fit(take_rows(x, [0, 1, 2, 3])?, yr[0..4])?
+    assert close_all(kr.predict(take_rows(x, [0, 1, 2, 3])?)?, kr4.predict(take_rows(x, [0, 1, 2, 3])?)?, 1e-6)
+    let bayes = BayesianRidge {}.fit(x, yr, .Some(w.clone()))?
+    let bayes4 = BayesianRidge {}.fit(take_rows(x, [0, 1, 2, 3])?, yr[0..4])?
+    assert close_all(bayes.coef, bayes4.coef, 1e-4)
+    let quant = QuantileRegressor { quantile: 0.5, alpha: 0.0, max_iter: 80 }.fit(x, yr, .Some(w.clone()))?
+    let quant4 = QuantileRegressor { quantile: 0.5, alpha: 0.0, max_iter: 80 }.fit(take_rows(x, [0, 1, 2, 3])?, yr[0..4])?
+    assert close_all(quant.predict(take_rows(x, [0, 1, 2, 3])?)?, quant4.predict(take_rows(x, [0, 1, 2, 3])?)?, 1e-3)
+    let dummy = fit_dummy_classifier(y3, .Prior, .Some([3.0, 1.0, 1.0, 1.0, 1.0]))?
+    assert dummy.chances[0] > dummy.chances[2]
+    let near = fit_nearest_centroid(x, y3, .Some(w.clone()))?
+    assert same_labels(near.predict(take_rows(x, [0, 1, 2, 3])?)?, y3[0..4])
+    let pa = PassiveAggressiveClassifier { max_iter: 40 }.fit(x, y3)?
+    assert accuracy_score(y3, pa.predict(x)?)? > 0.6
+    let par = PassiveAggressiveRegressor { max_iter: 40, epsilon: 0.0 }.fit(x, yr)?
+    assert r2_score(yr, par.predict(x)?)? > 0.5
+    let (enet, _) = ElasticNetCV { alphas: [1.0, 0.1, 0.01], cv: 3 }.fit(x, yr)?
+    assert enet.coef.len() == 3
+    let forest = ExtraTreesClassifier { n_estimators: 8, max_depth: 3, seed: 1 }.fit(x, y3)?
+    assert forest.predict(x)?.len() == 5
+    let scaled = MaxAbsScaler {}.fit(x)?.transform(x)?
+    assert scaled.values()[0] == 0.0
+    let kept = VarianceThreshold { threshold: 0.0 }.fit(x)?
+    assert kept.transform(x)?.shape()[1] == kept.columns.len()
+    let chosen = SelectKBest { k: 2 }.fit_class(x, y3)?
+    assert chosen.transform(x)?.shape()[1] == 2
+    let sgd = SGDClassifier { max_iter: 40, shuffle: .Some(1) }.fit_csr(sparse, y3)?
+    assert sgd.predict_csr(sparse)?.len() == 5
+    let lda = LinearDiscriminantAnalysis {}.fit(x, y3, .Some(w))?
+    assert lda.predict(x)?.len() == 5
+    }
+}
