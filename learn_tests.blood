@@ -756,7 +756,16 @@ test "sparse tables, sample weights and leaf-limited histogram growth" {
     assert same_labels(ridge_w.predict(take_rows(x, [0, 1, 2, 3])?)?, ridge_w4.predict(take_rows(x, [0, 1, 2, 3])?)?)
     let gb = GradientBoostingRegressor { n_estimators: 8, max_depth: 2 }.fit(x, yr, .Some(w.clone()))?
     assert r2_score(yr[0..4], gb.predict(take_rows(x, [0, 1, 2, 3])?)?)? > 0.5
-    let km = KMeans { n_clusters: 2, n_init: 1, seed: 1 }.fit(x, .Some(w))?
+    let km = KMeans { n_clusters: 2, n_init: 1, seed: 1 }.fit(x, .Some(w.clone()))?
     assert km.inertia >= 0.0
+    let sparse_svc = LinearSVC { c: 1.0 }.fit_csr(sparse, yc)?
+    assert same_labels(sparse_svc.predict_csr(sparse)?, LinearSVC { c: 1.0 }.fit(x, yc)?.predict(x)?)
+    let huber = HuberRegressor {}.fit(x, yr, .Some(w.clone()))?
+    let huber4 = HuberRegressor {}.fit(take_rows(x, [0, 1, 2, 3])?, yr[0..4])?
+    assert close_all(huber.predict(take_rows(x, [0, 1, 2, 3])?)?, huber4.predict(take_rows(x, [0, 1, 2, 3])?)?, 1e-4)
+    let pois_y: Vec<f64> = [1.0, 2.0, 3.0, 4.0, 9.0]
+    let pois = GeneralizedLinear { alpha: 0.1 }.fit(x, pois_y, .Some(w))?
+    let pois4 = GeneralizedLinear { alpha: 0.1 }.fit(take_rows(x, [0, 1, 2, 3])?, pois_y[0..4])?
+    assert close_all(pois.predict(take_rows(x, [0, 1, 2, 3])?)?, pois4.predict(take_rows(x, [0, 1, 2, 3])?)?, 1e-4)
     }
 }

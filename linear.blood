@@ -239,26 +239,30 @@ pub fn BayesianRidge.fit(o: BayesianRidge, x: arr.Array<f64>, y: [f64]) -> Linea
 /// Least squares that lets rows further than `epsilon` deviations off pull less.
 @derive(Copy)
 pub struct HuberRegressor { pub epsilon: f64 = 1.35, pub alpha: f64 = 0.0001, pub fit_intercept: bool = true }
-pub fn HuberRegressor.fit(o: HuberRegressor, x: arr.Array<f64>, y: [f64]) -> LinearModel fails { Error } {
+pub fn HuberRegressor.fit(o: HuberRegressor, x: arr.Array<f64>, y: [f64], sample_weight: Option<Vec<f64>> = .None) -> LinearModel fails { Error } {
     need(o.epsilon >= 1.0, "epsilon")?
     need(o.alpha >= 0.0, "alpha")?
     let (rows, n) = table(x)?
     same_len(rows, y.len())?
     all_finite(y)?
+    let sw = sample_weights(rows, sample_weight)?
+    let mass: f64 = 0.0
+    for t in sw { mass += t }
     let v = x.values()
     // Coefficients, the intercept, and the logarithm of the scale.
     let w = minimize({ w =>
         let s = w[n + 1].exp()
         let g: Vec<f64> = [if j < n { 2.0 * o.alpha * w[j] } else { 0.0 } for j in 0..n + 2]
-        let loss = rows.to_f64() * s + o.alpha * dot(w[0..n], w[0..n])
-        let ds = rows.to_f64()
+        let loss = mass * s + o.alpha * dot(w[0..n], w[0..n])
+        let ds = mass
         for i in 0..rows {
             let row = v[i * n..i * n + n]
             let e = y[i] - dot(row, w[0..n]) - (if o.fit_intercept { w[n] } else { 0.0 })
             let far = e.abs() > o.epsilon * s
-            loss += if far { 2.0 * o.epsilon * e.abs() - s * o.epsilon * o.epsilon } else { e * e / s }
-            ds -= if far { o.epsilon * o.epsilon } else { e * e / (s * s) }
-            let k = if far { if e > 0.0 { -2.0 * o.epsilon } else { 2.0 * o.epsilon } } else { -2.0 * e / s }
+            let wt = sw[i]
+            loss += wt * (if far { 2.0 * o.epsilon * e.abs() - s * o.epsilon * o.epsilon } else { e * e / s })
+            ds -= wt * (if far { o.epsilon * o.epsilon } else { e * e / (s * s) })
+            let k = wt * (if far { if e > 0.0 { -2.0 * o.epsilon } else { 2.0 * o.epsilon } } else { -2.0 * e / s })
             for j in 0..n { g[j] += k * row[j] }
             if o.fit_intercept { g[n] += k }
         }
@@ -277,11 +281,14 @@ pub enum Family { Poisson, Gamma, Tweedie(f64) }
 @derive(Copy)
 pub struct GeneralizedLinear { pub family: Family = .Poisson, pub alpha: f64 = 1.0, pub fit_intercept: bool = true, pub max_iter: u64 = 100 }
 /// `PoissonRegressor`, `GammaRegressor` and `TweedieRegressor` in scikit-learn.
-pub fn GeneralizedLinear.fit(o: GeneralizedLinear, x: arr.Array<f64>, y: [f64]) -> LogLinear fails { Error } {
+pub fn GeneralizedLinear.fit(o: GeneralizedLinear, x: arr.Array<f64>, y: [f64], sample_weight: Option<Vec<f64>> = .None) -> LogLinear fails { Error } {
     need(o.alpha >= 0.0, "alpha")?
     let (rows, cols) = table(x)?
     same_len(rows, y.len())?
     all_finite(y)?
+    let sw = sample_weights(rows, sample_weight)?
+    let mass: f64 = 0.0
+    for t in sw { mass += t }
     let power = match o.family { .Poisson => 1.0, .Gamma => 2.0, .Tweedie(p) => p }
     need(power >= 1.0 && power <= 2.0, "family")?
     let total: f64 = 0.0
@@ -290,8 +297,9 @@ pub fn GeneralizedLinear.fit(o: GeneralizedLinear, x: arr.Array<f64>, y: [f64]) 
     let v = x.values()
     let poisson = power == 1.0
     let gamma = power == 2.0
-    let start: Vec<f64> = [if j == cols && o.fit_intercept { mean_of(y).ln() } else { 0.0 } for j in 0..cols + 1]
-    let w = newton(v, rows, cols, 1, o.alpha * rows.to_f64(), o.fit_intercept, move start, 1e-12, []) { i, z, mut out =>
+    let y_mean = if sample_weight is .None { mean_of(y) } else { let s: f64 = 0.0; for i in 0..rows { s += sw[i] * y[i] }; s / mass }
+    let start: Vec<f64> = [if j == cols && o.fit_intercept { y_mean.ln() } else { 0.0 } for j in 0..cols + 1]
+    let w = newton(v, rows, cols, 1, o.alpha * mass, o.fit_intercept, move start, 1e-12, sw) { i, z, mut out =>
         // Slope and bend of the row's loss, by its linear prediction.
         let m = z[0].exp()
         if !poisson && !gamma {

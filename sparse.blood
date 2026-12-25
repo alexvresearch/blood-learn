@@ -194,8 +194,96 @@ pub fn Ridge.fit_csr(o: Ridge, x: Csr, y: [f64], sample_weight: Option<Vec<f64>>
 pub fn LinearRegression.fit_csr(o: LinearRegression, x: Csr, y: [f64], sample_weight: Option<Vec<f64>> = .None) -> LinearModel fails { Error } {
     ridge_csr(Ridge { alpha: 0.0, fit_intercept: o.fit_intercept }, x, y, sample_weight)?
 }
+/// One squared-hinge Newton fit on sparse rows. The intercept is one more coefficient.
+priv fn hinge_csr(x: Csr, target: [f64], c: f64, intercept: bool, sw: [f64]) -> Vec<f64> fails { Error } {
+    let cols = x.cols
+    let n = cols + (if intercept { 1 } else { 0 })
+    let m = n + 1
+    let w: Vec<f64> = [0.0 for _ in 0..m]
+    for _ in 0u64..80 {
+        let g: Vec<f64> = [w[j] for j in 0..n]
+        g.push(0.0)
+        let h: Vec<f64> = [0.0 for _ in 0..m * m]
+        for j in 0..n { h[j * m + j] = 1.0 }
+        let value: f64 = 0.0
+        for j in 0..n { value += 0.5 * w[j] * w[j] }
+        for i in 0..x.rows {
+            let z = (if intercept { w[cols] } else { 0.0 }) + csr_dot(x, i, w[0..cols])
+            let short = 1.0 - target[i] * z
+            if short <= 0.0 { continue }
+            let wt = sw[i]
+            value += wt * c * short * short
+            let t = wt * (-2.0 * c * target[i] * short)
+            let bend = wt * 2.0 * c
+            for p0 in x.indptr[i]..x.indptr[i + 1] {
+                let j = x.indices[p0]
+                g[j] += t * x.data[p0]
+                let bj = bend * x.data[p0]
+                for p1 in x.indptr[i]..p0 + 1 { h[j * m + x.indices[p1]] += bj * x.data[p1] }
+                if intercept { h[j * m + cols] += bj }
+            }
+            if intercept {
+                g[cols] += t
+                h[cols * m + cols] += bend
+            }
+        }
+        for j in 0..n { if intercept { h[cols * m + j] = h[j * m + cols] } }
+        for j in 1..n { for k in 0..j { h[k * m + j] = h[j * m + k] } }
+        h[n * m + n] = 1.0
+        let step = solve_spd(h.clone(), m, g.clone())?
+        let slope = dot(g, step)
+        if slope <= 1e-12 * (1.0 + value.abs()) { w.truncate(n); return move w }
+        for j in 0..n { w[j] -= step[j] }
+    }
+    w.truncate(n)
+    move w
+}
 pub fn LinearSVC.fit_csr(o: LinearSVC, x: Csr, y: [i64], sample_weight: Option<Vec<f64>> = .None) -> LinearClassifier fails { Error } {
-    o.fit(x.to_dense()?, y, sample_weight)?
+    need(o.c > 0.0, "c")?
+    let (classes, codes) = two_or_more(y, x.rows)?
+    let sw = sample_weights(x.rows, sample_weight)?
+    let out = LinearClassifier { classes: move classes, coef: [], intercept: [] }
+    let first: u64 = if out.classes.len() == 2 { 1 } else { 0 }
+    for k in first..out.classes.len() {
+        let target: Vec<f64> = [if c == k { 1.0 } else { -1.0 } for c in codes]
+        let w = hinge_csr(x, target, o.c, o.fit_intercept, sw)?
+        out.intercept.push(if o.fit_intercept { w[x.cols] } else { 0.0 })
+        out.coef.push(w[0..x.cols].to_vec())
+    }
+    move out
+}
+pub fn SGDRegressor.fit_csr(o: SGDRegressor, x: Csr, y: [f64], sample_weight: Option<Vec<f64>> = .None) -> LinearModel fails { Error } {
+    need(o.alpha >= 0.0, "alpha")?
+    let _ = rate_ok(o.learning_rate, o.alpha, o.eta0)?
+    same_len(x.rows, y.len())?
+    all_finite(y)?
+    let sw = sample_weights(x.rows, sample_weight)?
+    let w: Vec<f64> = [0.0 for _ in 0..x.cols]
+    let b: f64 = 0.0
+    let order_idx = [i for i in 0..x.rows]
+    let r = std.rand.seeded(o.shuffle ?? 0)
+    let t: f64 = 1.0
+    let typw = if o.alpha > 0.0 { (1.0 / o.alpha.sqrt()).sqrt() } else { 0.0 }
+    let span = if o.learning_rate == .Optimal { optimal_span(o.alpha, reg_start_slope(o.loss, typw)) } else { 0.0 }
+    let pace = o.eta0
+    for _ in 0..o.max_iter {
+        if o.shuffle is .Some(_) { r.shuffle(mut order_idx) }
+        for idx in order_idx {
+            let p = csr_dot(x, idx, w) + b
+            let diff = p - y[idx]
+            let grad = match o.loss {
+                .SquaredError => sw[idx] * diff,
+                .Huber(eps) => { let a = diff.abs(); if a <= eps { sw[idx] * diff } else { sw[idx] * (if diff > 0.0 { eps } else { -eps }) } }
+            }
+            let eta = step_eta(o.learning_rate, o.eta0, o.power_t, o.alpha, span, t, pace)
+            let decay = std.f64.max(0.0, 1.0 - eta * o.alpha)
+            for j in 0..x.cols { w[j] *= decay }
+            for p in x.indptr[idx]..x.indptr[idx + 1] { w[x.indices[p]] -= eta * grad * x.data[p] }
+            if o.fit_intercept { b -= eta * grad }
+            t += 1.0
+        }
+    }
+    LinearModel { coef: move w, intercept: b }
 }
 pub fn LinearModel.predict_csr(m: LinearModel, x: Csr) -> Vec<f64> fails { Error } {
     need(x.cols == m.coef.len(), "columns")?
