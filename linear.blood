@@ -134,18 +134,18 @@ priv fn pull(c: Centred) -> Vec<f64> {
 /// `|y - x w|^2 / (2 n) + alpha * l1_ratio * |w|_1 + alpha * (1 - l1_ratio) / 2 * |w|^2`.
 @derive(Copy)
 pub struct ElasticNet { pub alpha: f64 = 1.0, pub l1_ratio: f64 = 0.5, pub fit_intercept: bool = true, pub max_iter: u64 = 1000, pub tol: f64 = 0.0001 }
-pub fn ElasticNet.fit(o: ElasticNet, x: arr.Array<f64>, y: [f64]) -> LinearModel fails { Error } {
+pub fn ElasticNet.fit(o: ElasticNet, x: arr.Array<f64>, y: [f64], sample_weight: Option<Vec<f64>> = .None) -> LinearModel fails { Error } {
     need(o.alpha >= 0.0 && o.alpha < std.f64.INFINITY, "alpha")?
     need(o.l1_ratio >= 0.0 && o.l1_ratio <= 1.0, "l1_ratio")?
-    let c = centre(x, y, o.fit_intercept)?
+    let c = if sample_weight is .None { centre(x, y, o.fit_intercept)? } else { centre_weighted(x, y, o.fit_intercept, sample_weights(x.shape()[0], sample_weight)?)? }
     let w = descend(c, o, [0.0 for _ in 0..c.cols])
     finish(c, move w)
 }
 /// `ElasticNet` with only the first penalty.
 @derive(Copy)
 pub struct Lasso { pub alpha: f64 = 1.0, pub fit_intercept: bool = true, pub max_iter: u64 = 1000, pub tol: f64 = 0.0001 }
-pub fn Lasso.fit(o: Lasso, x: arr.Array<f64>, y: [f64]) -> LinearModel fails { Error } {
-    ElasticNet { alpha: o.alpha, l1_ratio: 1.0, fit_intercept: o.fit_intercept, max_iter: o.max_iter, tol: o.tol }.fit(x, y)?
+pub fn Lasso.fit(o: Lasso, x: arr.Array<f64>, y: [f64], sample_weight: Option<Vec<f64>> = .None) -> LinearModel fails { Error } {
+    ElasticNet { alpha: o.alpha, l1_ratio: 1.0, fit_intercept: o.fit_intercept, max_iter: o.max_iter, tol: o.tol }.fit(x, y, sample_weight)?
 }
 /// Coordinate descent: improves one coefficient at a time until the duality gap is small.
 priv fn descend(c: Centred, o: ElasticNet, move w: Vec<f64>) -> Vec<f64> {
@@ -590,14 +590,14 @@ pub fn Logistic.predict(m: Logistic, x: arr.Array<f64>) -> Vec<i64> fails { Erro
 /// Ridge regression on answers of -1 and 1, one per class.
 @derive(Copy)
 pub struct RidgeClassifier { pub alpha: f64 = 1.0, pub fit_intercept: bool = true }
-pub fn RidgeClassifier.fit(o: RidgeClassifier, x: arr.Array<f64>, y: [i64]) -> LinearClassifier fails { Error } {
+pub fn RidgeClassifier.fit(o: RidgeClassifier, x: arr.Array<f64>, y: [i64], sample_weight: Option<Vec<f64>> = .None) -> LinearClassifier fails { Error } {
     let (rows, _) = table(x)?
     let (classes, codes) = two_or_more(y, rows)?
     let out = LinearClassifier { classes: move classes, coef: [], intercept: [] }
     let first: u64 = if out.classes.len() == 2 { 1 } else { 0 }
     for k in first..out.classes.len() {
         let t: Vec<f64> = [if c == k { 1.0 } else { -1.0 } for c in codes]
-        let m = Ridge { alpha: o.alpha, fit_intercept: o.fit_intercept }.fit(x, t)?
+        let m = Ridge { alpha: o.alpha, fit_intercept: o.fit_intercept }.fit(x, t, sample_weight.clone())?
         out.intercept.push(m.intercept)
         out.coef.push(move m.coef)
     }
@@ -636,11 +636,12 @@ pub fn LinearSVC.fit(o: LinearSVC, x: arr.Array<f64>, y: [i64], sample_weight: O
 @derive(Copy)
 pub struct IsotonicRegression { pub increasing: bool = true }
 pub struct Isotonic { pub x: Vec<f64>, pub y: Vec<f64> }
-pub fn IsotonicRegression.fit(o: IsotonicRegression, x: [f64], y: [f64]) -> Isotonic fails { Error } {
+pub fn IsotonicRegression.fit(o: IsotonicRegression, x: [f64], y: [f64], sample_weight: Option<Vec<f64>> = .None) -> Isotonic fails { Error } {
     same_len(x.len(), y.len())?
     if x.is_empty() { fail Error.BadShape }
     all_finite(x)?
     all_finite(y)?
+    let sw = sample_weights(x.len(), sample_weight)?
     let rows = [i for i in 0..x.len()]
     std.slice.sort_by(mut rows) { a, b => order(x[a], x[b]).then(a.cmp(b)) }
     let flip = if o.increasing { 1.0 } else { -1.0 }
@@ -650,7 +651,7 @@ pub fn IsotonicRegression.fit(o: IsotonicRegression, x: [f64], y: [f64]) -> Isot
     let sizes: Vec<f64> = []
     for r in rows {
         let last = xs.len()
-        if last > 0 && xs[last - 1] == x[r] { sums[last - 1] += flip * y[r]; sizes[last - 1] += 1.0 } else { xs.push(x[r]); sums.push(flip * y[r]); sizes.push(1.0) }
+        if last > 0 && xs[last - 1] == x[r] { sums[last - 1] += sw[r] * flip * y[r]; sizes[last - 1] += sw[r] } else { xs.push(x[r]); sums.push(sw[r] * flip * y[r]); sizes.push(sw[r]) }
     }
     let level: Vec<(f64, f64, u64)> = []
     for i in 0..xs.len() {
@@ -686,15 +687,16 @@ priv fn along(xs: [f64], ys: [f64], t: f64) -> f64 {
 /// nothing. The intercept is penalised, as in liblinear.
 @derive(Copy)
 pub struct LinearSVR { pub c: f64 = 1.0, pub epsilon: f64 = 0.0 }
-pub fn LinearSVR.fit(o: LinearSVR, x: arr.Array<f64>, y: [f64]) -> LinearModel fails { Error } {
+pub fn LinearSVR.fit(o: LinearSVR, x: arr.Array<f64>, y: [f64], sample_weight: Option<Vec<f64>> = .None) -> LinearModel fails { Error } {
     need(o.c > 0.0, "c")?
     need(o.epsilon >= 0.0, "epsilon")?
     let (rows, cols) = table(x)?
     same_len(rows, y.len())?
     all_finite(y)?
+    let sw = sample_weights(rows, sample_weight)?
     let v: Vec<f64> = []
     for i in 0..rows { for j in 0..cols { v.push(x.values()[i * cols + j]) }; v.push(1.0) }
-    let w = newton(v, rows, cols + 1, 1, 1.0, false, [0.0 for _ in 0..cols + 2], 1e-12, []) { i, z, mut s =>
+    let w = newton(v, rows, cols + 1, 1, 1.0, false, [0.0 for _ in 0..cols + 2], 1e-12, sw) { i, z, mut s =>
         let e = z[0] - y[i]
         let far = e.abs() - o.epsilon
         s[0] = if far > 0.0 { 2.0 * o.c * far * (if e > 0.0 { 1.0 } else { -1.0 }) } else { 0.0 }
@@ -735,9 +737,10 @@ pub fn orthogonal_matching_pursuit(x: arr.Array<f64>, y: [f64], n_nonzero_coefs:
 /// less than `tol` five times in a row. Give shuffled rows.
 @derive(Copy)
 pub struct Perceptron { pub max_iter: u64 = 1000, pub tol: f64 = 0.001 }
-pub fn Perceptron.fit(o: Perceptron, x: arr.Array<f64>, y: [i64]) -> LinearClassifier fails { Error } {
+pub fn Perceptron.fit(o: Perceptron, x: arr.Array<f64>, y: [i64], sample_weight: Option<Vec<f64>> = .None) -> LinearClassifier fails { Error } {
     let (rows, cols) = table(x)?
     let (classes, codes) = two_or_more(y, rows)?
+    let sw = sample_weights(rows, sample_weight)?
     let out = LinearClassifier { classes: move classes, coef: [], intercept: [] }
     let v = x.values()
     let first: u64 = if out.classes.len() == 2 { 1 } else { 0 }
@@ -752,7 +755,7 @@ pub fn Perceptron.fit(o: Perceptron, x: arr.Array<f64>, y: [i64]) -> LinearClass
                 let row = v[i * cols..i * cols + cols]
                 let t = if codes[i] == k { 1.0 } else { -1.0 }
                 let p = t * (dot(row, w) + b)
-                if p <= 0.0 { loss -= p; for j in 0..cols { w[j] += t * row[j] }; b += t }
+                if p <= 0.0 { loss -= sw[i] * p; for j in 0..cols { w[j] += sw[i] * t * row[j] }; b += sw[i] * t }
             }
             if loss > best - o.tol * rows.to_f64() { stuck += 1 } else { stuck = 0 }
             best = std.f64.min(best, loss)

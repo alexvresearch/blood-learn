@@ -281,18 +281,21 @@ priv fn boosted_scores(m: Boosted, x: arr.Array<f64>) -> Vec<f64> fails { Error 
 }
 pub struct BoostedRegressor { priv model: Boosted }
 pub struct BoostedClassifier { pub classes: Vec<i64>, priv model: Boosted }
-pub fn GradientBoostingRegressor.fit(o: GradientBoostingRegressor, x: arr.Array<f64>, y: [f64]) -> BoostedRegressor fails { Error } {
+pub fn GradientBoostingRegressor.fit(o: GradientBoostingRegressor, x: arr.Array<f64>, y: [f64], sample_weight: Option<Vec<f64>> = .None) -> BoostedRegressor fails { Error } {
     let (rows, cols) = table(x)?
     same_len(rows, y.len())?
     all_finite(y)?
     need(o.n_estimators > 0, "n_estimators")?
+    let sw = sample_weights(rows, sample_weight)?
     let lim = limits(o.max_depth, o.min_samples_split, o.min_samples_leaf, 0.0, cols)?
-    let ones: Vec<f64> = [1.0 for _ in 0..rows]
-    let m = Boosted { start: [mean_of(y)], trees: [], rate: o.learning_rate }
+    let mass: f64 = 0.0
+    let wy: f64 = 0.0
+    for i in 0..rows { mass += sw[i]; wy += sw[i] * y[i] }
+    let m = Boosted { start: [wy / mass], trees: [], rate: o.learning_rate }
     let rest: Vec<f64> = [t - m.start[0] for t in y]
     let r = std.rand.seeded(0)
     for _ in 0..o.n_estimators {
-        let t = grow(x.values(), cols, rest, ones, [i for i in 0..rows], 3, .None, lim, mut r)
+        let t = grow(x.values(), cols, rest, sw, [i for i in 0..rows], 3, .None, lim, mut r)
         for i in 0..rows { rest[i] -= o.learning_rate * t.values[leaf_of(t, x.values()[i * cols..i * cols + cols])] }
         m.trees.push(move t)
     }
@@ -300,31 +303,33 @@ pub fn GradientBoostingRegressor.fit(o: GradientBoostingRegressor, x: arr.Array<
 }
 pub fn BoostedRegressor.predict(m: BoostedRegressor, x: arr.Array<f64>) -> Vec<f64> fails { Error } { boosted_scores(m.model, x)? }
 pub fn BoostedRegressor.feature_importances(m: BoostedRegressor) -> Vec<f64> { mean_importance(m.model.trees) }
-pub fn GradientBoostingClassifier.fit(o: GradientBoostingClassifier, x: arr.Array<f64>, y: [i64]) -> BoostedClassifier fails { Error } {
+pub fn GradientBoostingClassifier.fit(o: GradientBoostingClassifier, x: arr.Array<f64>, y: [i64], sample_weight: Option<Vec<f64>> = .None) -> BoostedClassifier fails { Error } {
     let (rows, cols) = table(x)?
     let (classes, codes) = two_or_more(y, rows)?
     need(o.n_estimators > 0, "n_estimators")?
+    let sw = sample_weights(rows, sample_weight)?
     let lim = limits(o.max_depth, o.min_samples_split, o.min_samples_leaf, 0.0, cols)?
     let n = classes.len()
     let k = if n == 2 { 1 } else { n }
     let share: Vec<f64> = [0.0 for _ in 0..n]
-    for c in codes { share[c] += 1.0 / rows.to_f64() }
+    let mass: f64 = 0.0
+    for i in 0..rows { share[codes[i]] += sw[i]; mass += sw[i] }
+    for c in 0..n { share[c] = share[c] / mass }
     let m = Boosted { start: if k == 1 { [(share[1] / share[0]).ln()] } else { [p.ln() for p in share] }, trees: [], rate: o.learning_rate }
     if k > 1 { let mean = mean_of(m.start); for c in 0..k { m.start[c] -= mean } }
     let z: Vec<f64> = [m.start[i % k] for i in 0..rows * k]
-    let ones: Vec<f64> = [1.0 for _ in 0..rows]
     let r = std.rand.seeded(0)
     for _ in 0..o.n_estimators {
         let p = z.clone()
         if k == 1 { p = [sigmoid(t) for t in z] } else { soften(mut p, k) }
         for c in 0..k {
-            let miss: Vec<f64> = [(if codes[i] == (if k == 1 { 1 } else { c }) { 1.0 } else { 0.0 }) - p[i * k + c] for i in 0..rows]
-            let t = grow(x.values(), cols, miss, ones, [i for i in 0..rows], 3, .None, lim, mut r)
+            let miss: Vec<f64> = [sw[i] * ((if codes[i] == (if k == 1 { 1 } else { c }) { 1.0 } else { 0.0 }) - p[i * k + c]) for i in 0..rows]
+            let t = grow(x.values(), cols, miss, sw, [i for i in 0..rows], 3, .None, lim, mut r)
             // One Newton step on the loss itself replaces the mean in each leaf.
             let up: Vec<f64> = [0.0 for _ in t.values]
             let down: Vec<f64> = [0.0 for _ in t.values]
             let home: Vec<u64> = [leaf_of(t, x.values()[i * cols..i * cols + cols]) for i in 0..rows]
-            for i in 0..rows { up[home[i]] += miss[i]; let q = p[i * k + c]; down[home[i]] += q * (1.0 - q) }
+            for i in 0..rows { up[home[i]] += miss[i]; let q = p[i * k + c]; down[home[i]] += sw[i] * q * (1.0 - q) }
             let part = if k == 1 { 1.0 } else { (n - 1).to_f64() / n.to_f64() }
             for l in 0..up.len() { t.values[l] = if down[l].abs() < 1e-150 { 0.0 } else { part * up[l] / down[l] } }
             for i in 0..rows { z[i * k + c] += o.learning_rate * t.values[home[i]] }
@@ -348,11 +353,14 @@ pub fn BoostedClassifier.feature_importances(m: BoostedClassifier) -> Vec<f64> {
 @derive(Copy)
 pub struct AdaBoostClassifier { pub n_estimators: u64 = 50, pub learning_rate: f64 = 1.0, pub max_depth: u64 = 1 }
 pub struct AdaBoosted { pub classes: Vec<i64>, priv trees: Vec<TreeClassifier>, pub weights: Vec<f64> }
-pub fn AdaBoostClassifier.fit(o: AdaBoostClassifier, x: arr.Array<f64>, y: [i64]) -> AdaBoosted fails { Error } {
+pub fn AdaBoostClassifier.fit(o: AdaBoostClassifier, x: arr.Array<f64>, y: [i64], sample_weight: Option<Vec<f64>> = .None) -> AdaBoosted fails { Error } {
     let (rows, _) = table(x)?
     let (classes, _) = two_or_more(y, rows)?
     let k = classes.len().to_f64()
-    let w: Vec<f64> = [1.0 / rows.to_f64() for _ in 0..rows]
+    let sw = sample_weights(rows, sample_weight)?
+    let mass: f64 = 0.0
+    for t in sw { mass += t }
+    let w: Vec<f64> = [sw[i] / mass for i in 0..rows]
     let out = AdaBoosted { classes: move classes, trees: [], weights: [] }
     for turn in 0..o.n_estimators {
         let t = DecisionTreeClassifier { max_depth: o.max_depth }.fit(x, y, .Some(w.clone()))?

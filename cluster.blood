@@ -42,6 +42,9 @@ priv fn scatter(v: [f64], rows: u64, cols: u64, k: u64, mut r: std.rand.Rng) -> 
     move out
 }
 priv fn assign(v: [f64], cols: u64, c: [f64], k: u64, mut labels: [u64]) -> (bool, f64) {
+    assign_weighted(v, cols, c, k, mut labels, [])
+}
+priv fn assign_weighted(v: [f64], cols: u64, c: [f64], k: u64, mut labels: [u64], sw: [f64]) -> (bool, f64) {
     let moved = false
     let sum: f64 = 0.0
     for i in 0..labels.len() {
@@ -50,7 +53,7 @@ priv fn assign(v: [f64], cols: u64, c: [f64], k: u64, mut labels: [u64]) -> (boo
         let low = std.f64.INFINITY
         for g in 0..k { let d = squared(row, c[g * cols..g * cols + cols]); if d < low { low = d; best = g } }
         if labels[i] != best { moved = true; labels[i] = best }
-        sum += low
+        sum += (if sw.is_empty() { 1.0 } else { sw[i] }) * low
     }
     (moved, sum)
 }
@@ -65,7 +68,7 @@ priv fn lloyd(v: [f64], rows: u64, cols: u64, k: u64, move c: Vec<f64>, turns: u
     let labels: Vec<u64> = [NOWHERE for _ in 0..rows]
     let n_iter = turns
     for t in 0..turns {
-        let (moved, _) = assign(v, cols, c, k, mut labels)
+        let (moved, _) = assign_weighted(v, cols, c, k, mut labels, sw)
         let (next, sizes) = weighted_centres(v, cols, labels, k, sw)
         // An empty cluster takes the row furthest from its own centre.
         let empty = [g for g in 0..k if sizes[g] == 0.0]
@@ -77,8 +80,10 @@ priv fn lloyd(v: [f64], rows: u64, cols: u64, k: u64, move c: Vec<f64>, turns: u
                 let i = line[e]
                 let g = labels[i]
                 let n = sizes[g]
-                for j in 0..cols { next[g * cols + j] = if n > 1.0 { (next[g * cols + j] * n - v[i * cols + j]) / (n - 1.0) } else { next[g * cols + j] }; next[empty[e] * cols + j] = v[i * cols + j] }
-                sizes[g] = n - 1.0
+                let wi = sw[i]
+                for j in 0..cols { next[g * cols + j] = if n > wi { (next[g * cols + j] * n - wi * v[i * cols + j]) / (n - wi) } else { next[g * cols + j] }; next[empty[e] * cols + j] = v[i * cols + j] }
+                sizes[g] = n - wi
+                sizes[empty[e]] = wi
             }
         }
         let step = squared(c, next)
@@ -86,7 +91,7 @@ priv fn lloyd(v: [f64], rows: u64, cols: u64, k: u64, move c: Vec<f64>, turns: u
         if !moved { n_iter = t + 1; break }
         if step <= tol { n_iter = t + 1; break }
     }
-    let (_, inertia) = assign(v, cols, c, k, mut labels)
+    let (_, inertia) = assign_weighted(v, cols, c, k, mut labels, sw)
     KMeansModel { centers: grid(move c, k, cols)?, labels: [l.to_i64() for l in labels], inertia, n_iter }
 }
 pub fn KMeansModel.predict(m: KMeansModel, x: arr.Array<f64>) -> Vec<i64> fails { Error } {

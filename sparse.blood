@@ -57,8 +57,116 @@ priv fn csr_dot(m: Csr, row: u64, coef: [f64]) -> f64 {
     s
 }
 
+/// Score of one sparse row against binary logistic coefficients.
+priv fn csr_logit(x: Csr, row: u64, w: [f64]) -> f64 {
+    w[x.cols] + csr_dot(x, row, w[0..x.cols])
+}
+/// Binary logistic Newton step that reads the sparse rows and never builds a dense table.
+priv fn logistic_csr(x: Csr, codes: [u64], l2: f64, intercept: bool, tol: f64, sw: [f64]) -> Vec<f64> fails { Error } {
+    let cols = x.cols
+    let m = cols + 1
+    let w: Vec<f64> = [0.0 for _ in 0..m]
+    for _ in 0u64..200 {
+        let g: Vec<f64> = [if j == cols { 0.0 } else { l2 * w[j] } for j in 0..m]
+        let h: Vec<f64> = [0.0 for _ in 0..m * m]
+        for j in 0..cols { h[j * m + j] = l2 }
+        let value: f64 = 0.0
+        for j in 0..cols { value += 0.5 * l2 * w[j] * w[j] }
+        for i in 0..x.rows {
+            let z = csr_logit(x, i, w)
+            let p = sigmoid(z)
+            let y: f64 = if codes[i] == 1 { 1.0 } else { 0.0 }
+            let wt = sw[i]
+            value += wt * softplus(if y == 1.0 { -z } else { z })
+            let t = wt * (p - y)
+            let bend = wt * p * (1.0 - p)
+            for p0 in x.indptr[i]..x.indptr[i + 1] {
+                let j = x.indices[p0]
+                let xj = x.data[p0]
+                g[j] += t * xj
+                let bj = bend * xj
+                for p1 in x.indptr[i]..p0 + 1 { h[j * m + x.indices[p1]] += bj * x.data[p1] }
+                h[j * m + cols] += bj
+            }
+            g[cols] += t
+            h[cols * m + cols] += bend
+        }
+        for j in 0..cols { h[cols * m + j] = h[j * m + cols] }
+        for j in 1..cols { for c in 0..j { h[c * m + j] = h[j * m + c] } }
+        if !intercept { g[cols] = 0.0; for c in 0..m { h[cols * m + c] = 0.0; h[c * m + cols] = 0.0 }; h[cols * m + cols] = 1.0 }
+        if !value.is_finite() { fail Error.NotConverged }
+        let step = solve_spd(h.clone(), m, g.clone())?
+        let slope = dot(g, step)
+        if slope <= std.f64.max(tol, 1e-22) * (1.0 + value.abs()) { return move w }
+        let scale: f64 = 1.0
+        let moved = false
+        let next: Vec<f64> = [0.0 for _ in 0..m]
+        for _ in 0u64..50 {
+            for j in 0..m { next[j] = w[j] - scale * step[j] }
+            let total: f64 = 0.0
+            for j in 0..cols { total += 0.5 * l2 * next[j] * next[j] }
+            for i in 0..x.rows {
+                let z = csr_logit(x, i, next)
+                total += sw[i] * softplus(if codes[i] == 1 { -z } else { z })
+            }
+            if total <= value - 1e-4 * scale * slope || (slope <= 1e-10 * (1.0 + value.abs()) && total <= value + 1e-13 * (1.0 + value.abs())) {
+                for j in 0..m { w[j] = next[j] }
+                moved = true
+                break
+            }
+            scale *= 0.5
+        }
+        if !moved { return move w }
+    }
+    fail Error.NotConverged
+}
+/// Ridge on a sparse table. Centred products are formed from the stored entries and the means,
+/// so the dense table is never built.
+priv fn ridge_csr(o: Ridge, x: Csr, y: [f64], sample_weight: Option<Vec<f64>>) -> LinearModel fails { Error } {
+    need(o.alpha >= 0.0 && o.alpha < std.f64.INFINITY, "alpha")?
+    same_len(x.rows, y.len())?
+    all_finite(y)?
+    let sw = sample_weights(x.rows, sample_weight)?
+    let mass: f64 = 0.0
+    for t in sw { mass += t }
+    let means: Vec<f64> = [0.0 for _ in 0..x.cols]
+    let y_mean: f64 = 0.0
+    if o.fit_intercept {
+        for i in 0..x.rows {
+            y_mean += sw[i] * y[i]
+            for p in x.indptr[i]..x.indptr[i + 1] { means[x.indices[p]] += sw[i] * x.data[p] }
+        }
+        for j in 0..x.cols { means[j] = means[j] / mass }
+        y_mean = y_mean / mass
+    }
+    let gram: Vec<f64> = [0.0 for _ in 0..x.cols * x.cols]
+    let rhs: Vec<f64> = [0.0 for _ in 0..x.cols]
+    let row: Vec<f64> = [0.0 for _ in 0..x.cols]
+    for i in 0..x.rows {
+        for j in 0..x.cols { row[j] = 0.0 - means[j] }
+        for p in x.indptr[i]..x.indptr[i + 1] { row[x.indices[p]] = x.data[p] - means[x.indices[p]] }
+        let yi = y[i] - y_mean
+        let wt = sw[i]
+        for j in 0..x.cols {
+            rhs[j] += wt * row[j] * yi
+            for c in 0..j + 1 { gram[j * x.cols + c] += wt * row[j] * row[c] }
+        }
+    }
+    for j in 0..x.cols {
+        gram[j * x.cols + j] += o.alpha
+        for c in 0..j { gram[c * x.cols + j] = gram[j * x.cols + c] }
+    }
+    let coef = solve_spd(move gram, x.cols, move rhs)?
+    let intercept = y_mean - dot(means, coef)
+    LinearModel { coef: move coef, intercept }
+}
 pub fn LogisticRegression.fit_csr(o: LogisticRegression, x: Csr, y: [i64], sample_weight: Option<Vec<f64>> = .None) -> Logistic needs { std.tasks.Tasks } fails { Error } {
-    o.fit(x.to_dense()?, y, sample_weight)?
+    need(o.c > 0.0, "c")?
+    let (classes, codes) = two_or_more(y, x.rows)?
+    if classes.len() != 2 { return o.fit(x.to_dense()?, y, sample_weight)? }
+    let sw = sample_weights(x.rows, sample_weight)?
+    let w = logistic_csr(x, codes, 1.0 / o.c, o.fit_intercept, o.tol, sw)?
+    Logistic { linear: LinearClassifier { classes: move classes, coef: [w[0..x.cols].to_vec()], intercept: [w[x.cols]] } }
 }
 pub fn Logistic.predict_csr(m: Logistic, x: Csr) -> Vec<i64> fails { Error } {
     m.linear.predict_csr(x)?
@@ -81,6 +189,12 @@ pub fn Logistic.predict_proba_csr(m: Logistic, x: Csr) -> arr.Array<f64> fails {
     grid(move out, x.rows, m.linear.classes.len())?
 }
 pub fn Ridge.fit_csr(o: Ridge, x: Csr, y: [f64], sample_weight: Option<Vec<f64>> = .None) -> LinearModel fails { Error } {
+    ridge_csr(o, x, y, sample_weight)?
+}
+pub fn LinearRegression.fit_csr(o: LinearRegression, x: Csr, y: [f64], sample_weight: Option<Vec<f64>> = .None) -> LinearModel fails { Error } {
+    ridge_csr(Ridge { alpha: 0.0, fit_intercept: o.fit_intercept }, x, y, sample_weight)?
+}
+pub fn LinearSVC.fit_csr(o: LinearSVC, x: Csr, y: [i64], sample_weight: Option<Vec<f64>> = .None) -> LinearClassifier fails { Error } {
     o.fit(x.to_dense()?, y, sample_weight)?
 }
 pub fn LinearModel.predict_csr(m: LinearModel, x: Csr) -> Vec<f64> fails { Error } {
@@ -106,8 +220,44 @@ pub fn LinearClassifier.predict_csr(m: LinearClassifier, x: Csr) -> Vec<i64> fai
     move out
 }
 pub fn MultinomialNB.fit_csr(o: MultinomialNB, x: Csr, y: [i64], sample_weight: Option<Vec<f64>> = .None) -> ScoreClassifier fails { Error } {
-    o.fit(x.to_dense()?, y, sample_weight)?
+    let (classes, codes) = two_or_more(y, x.rows)?
+    let sw = sample_weights(x.rows, sample_weight)?
+    let k = classes.len()
+    let s: Vec<f64> = [0.0 for _ in 0..k * x.cols]
+    let mass: Vec<f64> = [0.0 for _ in 0..k]
+    for i in 0..x.rows {
+        mass[codes[i]] += sw[i]
+        for p in x.indptr[i]..x.indptr[i + 1] {
+            need(x.data[p] >= 0.0, "x")?
+            s[codes[i] * x.cols + x.indices[p]] += sw[i] * x.data[p]
+        }
+    }
+    let total: f64 = 0.0
+    for t in mass { total += t }
+    let w: Vec<f64> = []
+    for c in 0..k {
+        let all: f64 = 0.0
+        for j in 0..x.cols { all += s[c * x.cols + j] + o.alpha }
+        for j in 0..x.cols { w.push(((s[c * x.cols + j] + o.alpha) / all).ln()) }
+    }
+    ScoreClassifier { classes: move classes, kind: .Linear { weight: move w, start: [(mass[c] / total).ln() for c in 0..k] }, cols: x.cols }
 }
 pub fn ScoreClassifier.predict_csr(m: ScoreClassifier, x: Csr) -> Vec<i64> fails { Error } {
-    m.predict(x.to_dense()?)?
+    need(x.cols == m.cols, "columns")?
+    match m.kind {
+        .Linear { weight, start } => {
+            let out: Vec<i64> = []
+            for i in 0..x.rows {
+                let best: u64 = 0
+                let score = start[0] + csr_dot(x, i, weight[0..m.cols])
+                for c in 1..m.classes.len() {
+                    let s = start[c] + csr_dot(x, i, weight[c * m.cols..c * m.cols + m.cols])
+                    if s > score { score = s; best = c }
+                }
+                out.push(m.classes[best])
+            }
+            move out
+        }
+        _ => m.predict(x.to_dense()?)?,
+    }
 }

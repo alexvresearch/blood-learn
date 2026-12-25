@@ -475,11 +475,14 @@ pub fn MultinomialNB.fit(o: MultinomialNB, x: arr.Array<f64>, y: [i64], sample_w
 /// `MultinomialNB` that learns each class from the rows outside it, which suits uneven classes.
 @derive(Copy)
 pub struct ComplementNB { pub alpha: f64 = 1.0 }
-pub fn ComplementNB.fit(o: ComplementNB, x: arr.Array<f64>, y: [i64]) -> ScoreClassifier fails { Error } {
+pub fn ComplementNB.fit(o: ComplementNB, x: arr.Array<f64>, y: [i64], sample_weight: Option<Vec<f64>> = .None) -> ScoreClassifier fails { Error } {
     let (rows, n) = table(x)?
     let (classes, codes) = two_or_more(y, rows)?
+    let sw = sample_weights(rows, sample_weight)?
     let k = classes.len()
-    let s = class_sums(x, codes, k)?
+    let s: Vec<f64> = [0.0 for _ in 0..k * n]
+    let v = x.values()
+    for i in 0..rows { for j in 0..n { need(v[i * n + j] >= 0.0, "x")?; s[codes[i] * n + j] += sw[i] * v[i * n + j] } }
     let total: Vec<f64> = [0.0 for _ in 0..n]
     for i in 0..s.len() { total[i % n] += s[i] }
     let w: Vec<f64> = []
@@ -494,16 +497,25 @@ pub fn ComplementNB.fit(o: ComplementNB, x: arr.Array<f64>, y: [i64]) -> ScoreCl
 @derive(Copy)
 pub struct BernoulliNB { pub alpha: f64 = 1.0 }
 pub struct BernoulliModel { priv model: ScoreClassifier }
-pub fn BernoulliNB.fit(o: BernoulliNB, x: arr.Array<f64>, y: [i64]) -> BernoulliModel fails { Error } {
+pub fn BernoulliNB.fit(o: BernoulliNB, x: arr.Array<f64>, y: [i64], sample_weight: Option<Vec<f64>> = .None) -> BernoulliModel fails { Error } {
     let (rows, n) = table(x)?
     let (classes, codes) = two_or_more(y, rows)?
+    let sw = sample_weights(rows, sample_weight)?
     let k = classes.len()
-    let s = class_sums(binarize(x)?, codes, k)?
-    let share = shares(codes, k)
+    let bits = binarize(x)?
+    let s: Vec<f64> = [0.0 for _ in 0..k * n]
+    let mass: Vec<f64> = [0.0 for _ in 0..k]
+    let v = bits.values()
+    for i in 0..rows {
+        mass[codes[i]] += sw[i]
+        for j in 0..n { s[codes[i] * n + j] += sw[i] * v[i * n + j] }
+    }
+    let total: f64 = 0.0
+    for t in mass { total += t }
     let w: Vec<f64> = []
-    let start: Vec<f64> = [p.ln() for p in share]
+    let start: Vec<f64> = [(mass[c] / total).ln() for c in 0..k]
     for c in 0..k { for j in 0..n {
-        let p = (s[c * n + j] + o.alpha) / (share[c] * rows.to_f64() + 2.0 * o.alpha)
+        let p = (s[c * n + j] + o.alpha) / (mass[c] + 2.0 * o.alpha)
         w.push(p.ln() - (1.0 - p).ln())
         start[c] += (1.0 - p).ln()
     } }

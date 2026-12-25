@@ -740,8 +740,23 @@ test "sparse tables, sample weights and leaf-limited histogram growth" {
     assert r2_score(yr_wide, boosted.predict(wide)?)? > 0.8
     let nb = GaussianNB {}.fit(x, yc, .Some(w.clone()))?
     assert same_labels(nb.predict(take_rows(x, [0, 1, 2, 3])?)?, [0, 0, 1, 1])
-    let svc = LinearSVC { c: 1.0 }.fit(x, yc, .Some(w))?
+    let svc = LinearSVC { c: 1.0 }.fit(x, yc, .Some(w.clone()))?
     let svc4 = LinearSVC { c: 1.0 }.fit(take_rows(x, [0, 1, 2, 3])?, yc[0..4])?
     assert same_labels(svc.predict(take_rows(x, [0, 1, 2, 3])?)?, svc4.predict(take_rows(x, [0, 1, 2, 3])?)?)
+    let sparse_ridge = Ridge { alpha: 0.5 }.fit_csr(sparse, yr)?
+    let dense_ridge = Ridge { alpha: 0.5 }.fit(x, yr)?
+    assert close_all(sparse_ridge.coef, dense_ridge.coef, 1e-8)
+    assert close(sparse_ridge.intercept, dense_ridge.intercept, 1e-8)
+    let counts = grid([1.0, 0.0, 2.0, 1.0, 0.0, 3.0, 0.0, 2.0, 4.0, 0.0], 5, 2)?
+    let nb_dense = MultinomialNB {}.fit(counts, yc)?
+    let nb_sparse = MultinomialNB {}.fit_csr(dense_to_csr(counts)?, yc)?
+    assert same_labels(nb_sparse.predict_csr(dense_to_csr(counts)?)?, nb_dense.predict(counts)?)
+    let ridge_w = RidgeClassifier { alpha: 0.5 }.fit(x, yc, .Some(w.clone()))?
+    let ridge_w4 = RidgeClassifier { alpha: 0.5 }.fit(take_rows(x, [0, 1, 2, 3])?, yc[0..4])?
+    assert same_labels(ridge_w.predict(take_rows(x, [0, 1, 2, 3])?)?, ridge_w4.predict(take_rows(x, [0, 1, 2, 3])?)?)
+    let gb = GradientBoostingRegressor { n_estimators: 8, max_depth: 2 }.fit(x, yr, .Some(w.clone()))?
+    assert r2_score(yr[0..4], gb.predict(take_rows(x, [0, 1, 2, 3])?)?)? > 0.5
+    let km = KMeans { n_clusters: 2, n_init: 1, seed: 1 }.fit(x, .Some(w))?
+    assert km.inertia >= 0.0
     }
 }

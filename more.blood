@@ -456,12 +456,12 @@ pub struct ExtraTreeClassifier {
     pub seed: u64 = 0,
 }
 
-pub fn ExtraTreeClassifier.fit(o: ExtraTreeClassifier, x: arr.Array<f64>, y: [i64]) -> TreeClassifier fails { Error } {
+pub fn ExtraTreeClassifier.fit(o: ExtraTreeClassifier, x: arr.Array<f64>, y: [i64], sample_weight: Option<Vec<f64>> = .None) -> TreeClassifier fails { Error } {
     RandomForestClassifier {
         n_estimators: 1, criterion: o.criterion, max_depth: o.max_depth,
         min_samples_split: o.min_samples_split, min_samples_leaf: o.min_samples_leaf,
         max_features: o.max_features, bootstrap: false, extra: true, seed: o.seed,
-    }.fit(x, y)?
+    }.fit(x, y, sample_weight)?
 }
 
 /// `ExtraTreeRegressor`: a single extremely randomized regression tree.
@@ -474,12 +474,12 @@ pub struct ExtraTreeRegressor {
     pub seed: u64 = 0,
 }
 
-pub fn ExtraTreeRegressor.fit(o: ExtraTreeRegressor, x: arr.Array<f64>, y: [f64]) -> TreeRegressor fails { Error } {
+pub fn ExtraTreeRegressor.fit(o: ExtraTreeRegressor, x: arr.Array<f64>, y: [f64], sample_weight: Option<Vec<f64>> = .None) -> TreeRegressor fails { Error } {
     RandomForestRegressor {
         n_estimators: 1, max_depth: o.max_depth, min_samples_split: o.min_samples_split,
         min_samples_leaf: o.min_samples_leaf, max_features: o.max_features,
         bootstrap: false, extra: true, seed: o.seed,
-    }.fit(x, y)?
+    }.fit(x, y, sample_weight)?
 }
 
 @derive(Copy, std.Eq)
@@ -498,13 +498,16 @@ pub struct AdaBoostRegressor {
 
 pub struct AdaBoostedRegressor { priv trees: Vec<TreeRegressor>, pub weights: Vec<f64> }
 
-pub fn AdaBoostRegressor.fit(o: AdaBoostRegressor, x: arr.Array<f64>, y: [f64]) -> AdaBoostedRegressor fails { Error } {
+pub fn AdaBoostRegressor.fit(o: AdaBoostRegressor, x: arr.Array<f64>, y: [f64], sample_weight: Option<Vec<f64>> = .None) -> AdaBoostedRegressor fails { Error } {
     let (rows, _) = table(x)?
     same_len(rows, y.len())?
     all_finite(y)?
     need(o.n_estimators > 0, "n_estimators")?
     need(o.learning_rate > 0.0, "learning_rate")?
-    let w: Vec<f64> = [1.0 / rows.to_f64() for _ in 0..rows]
+    let sw = sample_weights(rows, sample_weight)?
+    let mass: f64 = 0.0
+    for t in sw { mass += t }
+    let w: Vec<f64> = [sw[i] / mass for i in 0..rows]
     let out = AdaBoostedRegressor { trees: [], weights: [] }
     let r = std.rand.seeded(o.seed)
     for turn in 0..o.n_estimators {
