@@ -1,0 +1,224 @@
+/// Fitted `Pipeline`, `FeatureUnion` and `ColumnTransformer` objects.
+/// Steps are named transformers and a final classifier or regressor, matching scikit-learn's
+/// `fit` / `transform` / `predict` split rather than a single pair of closures.
+namespace learn
+
+/// A column transform that can be fitted and then applied to new rows.
+@derive(Copy)
+pub enum Transform {
+    Standard(StandardScaler),
+    MinMax(MinMaxScaler),
+    Robust(RobustScaler),
+    MaxAbs,
+    Pass,
+    Pca(PCA),
+}
+
+/// The state a `Transform` keeps after `fit`.
+pub enum FittedTransform {
+    Scaled(Scaler),
+    Kept,
+    Project(Projection),
+}
+
+pub fn Transform.fit(o: Transform, x: arr.Array<f64>) -> FittedTransform fails { Error } {
+    match o {
+        .Standard(s) => .Scaled(s.fit(x)?),
+        .MinMax(s) => .Scaled(s.fit(x)?),
+        .Robust(s) => .Scaled(s.fit(x)?),
+        .MaxAbs => .Scaled(max_abs_scaler(x)?),
+        .Pass => .Kept,
+        .Pca(p) => .Project(p.fit(x)?),
+    }
+}
+
+pub fn FittedTransform.transform(m: FittedTransform, x: arr.Array<f64>) -> arr.Array<f64> fails { Error } {
+    match m {
+        .Scaled(s) => s.transform(x)?,
+        .Kept => x.clone(),
+        .Project(p) => p.transform(x)?,
+    }
+}
+
+priv fn apply_transforms(steps: [FittedTransform], x: arr.Array<f64>) -> arr.Array<f64> fails { Error } {
+    let z = x.clone()
+    for t in steps { z = t.transform(z)? }
+    move z
+}
+
+priv fn fit_transforms(steps: [Transform], x: arr.Array<f64>) -> (Vec<FittedTransform>, arr.Array<f64>) fails { Error } {
+    let fitted: Vec<FittedTransform> = []
+    let z = x.clone()
+    for s in steps {
+        let t = s.fit(z)?
+        z = t.transform(z)?
+        fitted.push(move t)
+    }
+    (move fitted, move z)
+}
+
+/// Classifier that a pipeline can fit after its transforms.
+@derive(Copy)
+pub enum Classifier {
+    Logistic(LogisticRegression),
+    Ridge(RidgeClassifier),
+    Sgd(SGDClassifier),
+    Hist(HistGradientBoostingClassifier),
+    Tree(DecisionTreeClassifier),
+    Gauss(GaussianNB),
+}
+
+pub enum FittedClassifier {
+    Logistic(Logistic),
+    Linear(LinearClassifier),
+    Hist(HistBoostedClassifier),
+    Tree(TreeClassifier),
+    Score(ScoreClassifier),
+}
+
+pub fn Classifier.fit(o: Classifier, x: arr.Array<f64>, y: [i64]) -> FittedClassifier fails { Error } {
+    match o {
+        .Logistic(m) => .Logistic(m.fit(x, y)?),
+        .Ridge(m) => .Linear(m.fit(x, y)?),
+        .Sgd(m) => .Linear(m.fit(x, y)?),
+        .Hist(m) => .Hist(m.fit(x, y)?),
+        .Tree(m) => .Tree(m.fit(x, y)?),
+        .Gauss(m) => .Score(m.fit(x, y)?),
+    }
+}
+
+pub fn FittedClassifier.predict(m: FittedClassifier, x: arr.Array<f64>) -> Vec<i64> fails { Error } {
+    match m {
+        .Logistic(f) => f.predict(x)?,
+        .Linear(f) => f.predict(x)?,
+        .Hist(f) => f.predict(x)?,
+        .Tree(f) => f.predict(x)?,
+        .Score(f) => f.predict(x)?,
+    }
+}
+
+pub fn FittedClassifier.predict_proba(m: FittedClassifier, x: arr.Array<f64>) -> arr.Array<f64> fails { Error } {
+    match m {
+        .Logistic(f) => f.predict_proba(x)?,
+        .Hist(f) => f.predict_proba(x)?,
+        .Tree(f) => f.predict_proba(x)?,
+        .Score(f) => f.predict_proba(x)?,
+        .Linear(_) => fail Error.BadOption { name: "predict_proba" },
+    }
+}
+
+/// Regressor that a pipeline can fit after its transforms.
+@derive(Copy)
+pub enum Regressor {
+    Linear(LinearRegression),
+    Ridge(Ridge),
+    Lasso(Lasso),
+    Sgd(SGDRegressor),
+    Hist(HistGradientBoostingRegressor),
+    Tree(DecisionTreeRegressor),
+}
+
+pub enum FittedRegressor {
+    Linear(LinearModel),
+    Hist(HistBoostedRegressor),
+    Tree(TreeRegressor),
+}
+
+pub fn Regressor.fit(o: Regressor, x: arr.Array<f64>, y: [f64]) -> FittedRegressor fails { Error } {
+    match o {
+        .Linear(m) => .Linear(m.fit(x, y)?),
+        .Ridge(m) => .Linear(m.fit(x, y)?),
+        .Lasso(m) => .Linear(m.fit(x, y)?),
+        .Sgd(m) => .Linear(m.fit(x, y)?),
+        .Hist(m) => .Hist(m.fit(x, y)?),
+        .Tree(m) => .Tree(m.fit(x, y)?),
+    }
+}
+
+pub fn FittedRegressor.predict(m: FittedRegressor, x: arr.Array<f64>) -> Vec<f64> fails { Error } {
+    match m {
+        .Linear(f) => f.predict(x)?,
+        .Hist(f) => f.predict(x)?,
+        .Tree(f) => f.predict(x)?,
+    }
+}
+
+/// `Pipeline` of transforms followed by a classifier.
+pub struct PipelineClassifier {
+    pub transforms: Vec<Transform>,
+    pub model: Classifier,
+}
+pub struct FittedPipelineClassifier {
+    priv transforms: Vec<FittedTransform>,
+    priv model: FittedClassifier,
+}
+pub fn PipelineClassifier.fit(o: PipelineClassifier, x: arr.Array<f64>, y: [i64]) -> FittedPipelineClassifier fails { Error } {
+    let (steps, z) = fit_transforms(o.transforms, x)?
+    FittedPipelineClassifier { transforms: move steps, model: o.model.fit(z, y)? }
+}
+pub fn FittedPipelineClassifier.predict(m: FittedPipelineClassifier, x: arr.Array<f64>) -> Vec<i64> fails { Error } {
+    m.model.predict(apply_transforms(m.transforms, x)?)?
+}
+pub fn FittedPipelineClassifier.predict_proba(m: FittedPipelineClassifier, x: arr.Array<f64>) -> arr.Array<f64> fails { Error } {
+    m.model.predict_proba(apply_transforms(m.transforms, x)?)?
+}
+pub fn FittedPipelineClassifier.transform(m: FittedPipelineClassifier, x: arr.Array<f64>) -> arr.Array<f64> fails { Error } {
+    apply_transforms(m.transforms, x)?
+}
+
+/// `Pipeline` of transforms followed by a regressor.
+pub struct PipelineRegressor {
+    pub transforms: Vec<Transform>,
+    pub model: Regressor,
+}
+pub struct FittedPipelineRegressor {
+    priv transforms: Vec<FittedTransform>,
+    priv model: FittedRegressor,
+}
+pub fn PipelineRegressor.fit(o: PipelineRegressor, x: arr.Array<f64>, y: [f64]) -> FittedPipelineRegressor fails { Error } {
+    let (steps, z) = fit_transforms(o.transforms, x)?
+    FittedPipelineRegressor { transforms: move steps, model: o.model.fit(z, y)? }
+}
+pub fn FittedPipelineRegressor.predict(m: FittedPipelineRegressor, x: arr.Array<f64>) -> Vec<f64> fails { Error } {
+    m.model.predict(apply_transforms(m.transforms, x)?)?
+}
+pub fn FittedPipelineRegressor.transform(m: FittedPipelineRegressor, x: arr.Array<f64>) -> arr.Array<f64> fails { Error } {
+    apply_transforms(m.transforms, x)?
+}
+
+/// `FeatureUnion`: fit each transform on the same rows and join the columns.
+pub struct FeatureUnion { pub parts: Vec<Transform> }
+pub struct FittedFeatureUnion { priv parts: Vec<FittedTransform> }
+pub fn FeatureUnion.fit(o: FeatureUnion, x: arr.Array<f64>) -> FittedFeatureUnion fails { Error } {
+    need(!o.parts.is_empty(), "parts")?
+    let parts: Vec<FittedTransform> = []
+    for p in o.parts { parts.push(p.fit(x)?) }
+    FittedFeatureUnion { parts: move parts }
+}
+pub fn FittedFeatureUnion.transform(m: FittedFeatureUnion, x: arr.Array<f64>) -> arr.Array<f64> fails { Error } {
+    let parts: Vec<arr.Array<f64>> = []
+    for p in m.parts { parts.push(p.transform(x)?) }
+    feature_union(parts)?
+}
+
+/// One named column subset of a `ColumnTransformer`.
+pub struct ColumnSplit { pub columns: Vec<u64>, pub transform: Transform }
+pub struct FittedColumnSplit { pub columns: Vec<u64>, priv transform: FittedTransform }
+
+/// `ColumnTransformer`: fit a transform on each column subset and join the results.
+pub struct ColumnTransformer { pub parts: Vec<ColumnSplit> }
+pub struct FittedColumnTransformer { priv parts: Vec<FittedColumnSplit> }
+pub fn ColumnTransformer.fit(o: ColumnTransformer, x: arr.Array<f64>) -> FittedColumnTransformer fails { Error } {
+    need(!o.parts.is_empty(), "parts")?
+    let fitted: Vec<FittedColumnSplit> = []
+    for p in o.parts {
+        let z = take_columns(x, p.columns)?
+        fitted.push(FittedColumnSplit { columns: p.columns.clone(), transform: p.transform.fit(z)? })
+    }
+    FittedColumnTransformer { parts: move fitted }
+}
+pub fn FittedColumnTransformer.transform(m: FittedColumnTransformer, x: arr.Array<f64>) -> arr.Array<f64> fails { Error } {
+    let parts: Vec<arr.Array<f64>> = []
+    for p in m.parts { parts.push(p.transform.transform(take_columns(x, p.columns)?)?) }
+    feature_union(parts)?
+}

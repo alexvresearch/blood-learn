@@ -20,6 +20,8 @@ pub fn pairwise_distances(a: arr.Array<f64>, b: arr.Array<f64>, metric: Metric =
     for i in 0..n { for j in 0..m { out.push(distance(a.values()[i * cols..i * cols + cols], b.values()[j * cols..j * cols + cols], metric)) } }
     grid(move out, n, m)?
 }
+/// True when `(d, r)` is strictly nearer than `(e, s)`: smaller distance, then earlier row.
+priv fn nearer(d: f64, r: u64, e: f64, s: u64) -> bool { d < e || (d == e && r < s) }
 /// The `k` closest rows of `t`, nearest first, as (distance, row). Earlier rows win ties.
 /// Euclidean distances are left squared.
 priv fn closest(t: [f64], cols: u64, q: [f64], k: u64, metric: Metric, skip: u64 = u64.MAX) -> Vec<(f64, u64)> {
@@ -28,14 +30,112 @@ priv fn closest(t: [f64], cols: u64, q: [f64], k: u64, metric: Metric, skip: u64
         if r == skip { continue }
         let row = t[r * cols..r * cols + cols]
         let d = if metric == .Euclidean { squared(q, row) } else { distance(q, row, metric) }
-        if near.len() == k { if !(d < near[k - 1].0) { continue }; near.truncate(k - 1) }
+        if near.len() == k {
+            let far = near[k - 1]
+            if !nearer(d, r, far.0, far.1) { continue }
+            near.truncate(k - 1)
+        }
         let at = near.len()
         near.push((d, r))
-        while at > 0 && d < near[at - 1].0 { near[at] = near[at - 1]; at -= 1 }
+        while at > 0 && nearer(d, r, near[at - 1].0, near[at - 1].1) { near[at] = near[at - 1]; at -= 1 }
         near[at] = (d, r)
     }
     move near
 }
+
+/// Axis-aligned tree over training rows, used for Euclidean neighbour queries.
+priv struct KdTree { priv nodes: Vec<KdNode>, priv order: Vec<u64>, priv cols: u64 }
+@derive(Copy)
+priv struct KdNode { axis: u64, cut: f64, left: u64, right: u64, start: u64, end: u64 }
+
+priv fn build_kd(v: [f64], cols: u64, rows: u64) -> KdTree {
+    let order: Vec<u64> = [i for i in 0..rows]
+    let nodes: Vec<KdNode> = []
+    if rows > 0 { let _ = split_kd(v, cols, mut order, 0, rows, mut nodes) }
+    KdTree { nodes: move nodes, order: move order, cols }
+}
+priv fn split_kd(v: [f64], cols: u64, mut order: [u64], start: u64, end: u64, mut nodes: Vec<KdNode>) -> u64 {
+    let id = nodes.len()
+    nodes.push(KdNode { axis: 0, cut: 0.0, left: NOWHERE, right: NOWHERE, start, end })
+    if end - start <= 8 { return id }
+    let axis = widest_axis(v, cols, order[start..end])
+    let mid = start + (end - start) / 2
+    nth_axis(v, cols, mut order, start, end, mid, axis)
+    let cut = v[order[mid] * cols + axis]
+    let left = split_kd(v, cols, mut order, start, mid, mut nodes)
+    let right = split_kd(v, cols, mut order, mid, end, mut nodes)
+    nodes[id] = KdNode { axis, cut, left, right, start, end }
+    id
+}
+priv fn widest_axis(v: [f64], cols: u64, rows: [u64]) -> u64 {
+    let best: u64 = 0
+    let span = -1.0
+    for j in 0..cols {
+        let lo = std.f64.INFINITY
+        let hi = -std.f64.INFINITY
+        for r in rows { let x = v[r * cols + j]; lo = std.f64.min(lo, x); hi = std.f64.max(hi, x) }
+        if hi - lo > span { span = hi - lo; best = j }
+    }
+    best
+}
+/// Partial sort so `order[at]` holds the row that would sit there if `order[start..end]` were
+/// sorted by column `axis`, with earlier rows first on ties.
+priv fn nth_axis(v: [f64], cols: u64, mut order: [u64], start: u64, end: u64, at: u64, axis: u64) {
+    let lo = start
+    let hi = end
+    while lo < hi {
+        let pivot = order[hi - 1]
+        let store = lo
+        for i in lo..hi - 1 {
+            let a = order[i]
+            if v[a * cols + axis] < v[pivot * cols + axis] || (v[a * cols + axis] == v[pivot * cols + axis] && a < pivot) {
+                order[i] = order[store]
+                order[store] = a
+                store += 1
+            }
+        }
+        order[hi - 1] = order[store]
+        order[store] = pivot
+        if store == at { return }
+        if store < at { lo = store + 1 } else { hi = store }
+    }
+}
+priv fn kd_closest(tree: KdTree, t: [f64], q: [f64], k: u64, skip: u64) -> Vec<(f64, u64)> {
+    let near: Vec<(f64, u64)> = []
+    if tree.nodes.is_empty() { return move near }
+    seek_kd(tree, t, q, k, skip, 0, mut near)
+    move near
+}
+priv fn seek_kd(tree: KdTree, t: [f64], q: [f64], k: u64, skip: u64, id: u64, mut near: Vec<(f64, u64)>) {
+    let n = tree.nodes[id]
+    if n.left == NOWHERE {
+        for p in n.start..n.end {
+            let r = tree.order[p]
+            if r == skip { continue }
+            let d = squared(q, t[r * tree.cols..r * tree.cols + tree.cols])
+            offer(mut near, k, d, r)
+        }
+        return
+    }
+    let go_left = q[n.axis] <= n.cut
+    seek_kd(tree, t, q, k, skip, if go_left { n.left } else { n.right }, mut near)
+    let gap = q[n.axis] - n.cut
+    if near.len() < k || gap * gap < near[near.len() - 1].0 || (gap * gap == near[near.len() - 1].0) {
+        seek_kd(tree, t, q, k, skip, if go_left { n.right } else { n.left }, mut near)
+    }
+}
+priv fn offer(mut near: Vec<(f64, u64)>, k: u64, d: f64, r: u64) {
+    if near.len() == k {
+        let far = near[k - 1]
+        if !nearer(d, r, far.0, far.1) { return }
+        near.truncate(k - 1)
+    }
+    let at = near.len()
+    near.push((d, r))
+    while at > 0 && nearer(d, r, near[at - 1].0, near[at - 1].1) { near[at] = near[at - 1]; at -= 1 }
+    near[at] = (d, r)
+}
+
 @derive(Copy, std.Eq)
 pub enum Weights { Uniform, Distance }
 priv fn pull_of(d: f64, near: [(f64, u64)], w: Weights, metric: Metric) -> f64 {
@@ -45,12 +145,18 @@ priv fn pull_of(d: f64, near: [(f64, u64)], w: Weights, metric: Metric) -> f64 {
     1.0 / (if metric == .Euclidean { d.sqrt() } else { d })
 }
 /// The training rows, for looking up neighbours.
-pub struct Neighbors { priv x: arr.Array<f64>, priv k: u64, priv metric: Metric, priv weights: Weights }
+pub struct Neighbors { priv x: arr.Array<f64>, priv k: u64, priv metric: Metric, priv weights: Weights, priv tree: Option<KdTree> }
 priv fn neighbors(x: arr.Array<f64>, k: u64, metric: Metric, weights: Weights) -> Neighbors fails { Error } {
-    let (rows, _) = table(x)?
+    let (rows, cols) = table(x)?
     need(k > 0 && k <= rows, "n_neighbors")?
     if metric is .Minkowski(p) { need(p >= 1.0, "metric")? }
-    Neighbors { x: x.clone(), k, metric, weights }
+    // Trees help in few columns. Past that a direct scan is faster, as in scikit-learn's auto choice.
+    let tree: Option<KdTree> = if metric == .Euclidean && rows >= 64 && cols <= 12 { .Some(build_kd(x.values(), cols, rows)) } else { .None }
+    Neighbors { x: x.clone(), k, metric, weights, tree }
+}
+priv fn Neighbors.near(m: Neighbors, q: [f64], skip: u64 = u64.MAX) -> Vec<(f64, u64)> {
+    if m.tree is .Some(t) && skip == u64.MAX { return kd_closest(t, m.x.values(), q, m.k, skip) }
+    closest(m.x.values(), m.x.shape()[1], q, m.k, m.metric, skip)
 }
 pub fn nearest_neighbors(x: arr.Array<f64>, n_neighbors: u64 = 5, metric: Metric = .Euclidean) -> Neighbors fails { Error } { neighbors(x, n_neighbors, metric, .Uniform)? }
 /// Distances to and numbers of the closest training rows, nearest first.
@@ -58,7 +164,7 @@ pub fn Neighbors.kneighbors(m: Neighbors, x: arr.Array<f64>) -> (arr.Array<f64>,
     let (rows, cols) = table_like(x, m.x.shape()[1])?
     let far: Vec<f64> = []
     let which: Vec<u64> = []
-    for i in 0..rows { for p in closest(m.x.values(), cols, x.values()[i * cols..i * cols + cols], m.k, m.metric) { far.push(if m.metric == .Euclidean { p.0.sqrt() } else { p.0 }); which.push(p.1) } }
+    for i in 0..rows { for p in m.near(x.values()[i * cols..i * cols + cols]) { far.push(if m.metric == .Euclidean { p.0.sqrt() } else { p.0 }); which.push(p.1) } }
     (grid(move far, rows, m.k)?, move which)
 }
 @derive(Copy)
@@ -84,7 +190,7 @@ pub fn KnnClassifier.predict_proba(m: KnnClassifier, x: arr.Array<f64>) -> arr.A
     let k = m.classes.len()
     let out: Vec<f64> = []
     for i in 0..rows {
-        let near = closest(m.near.x.values(), cols, x.values()[i * cols..i * cols + cols], m.near.k, m.near.metric)
+        let near = m.near.near(x.values()[i * cols..i * cols + cols])
         let votes: Vec<f64> = [0.0 for _ in 0..k]
         for p in near { votes[m.codes[p.1]] += pull_of(p.0, near, m.near.weights, m.near.metric) }
         for v in even(move votes) { out.push(v) }
@@ -97,7 +203,7 @@ pub fn KnnRegressor.predict(m: KnnRegressor, x: arr.Array<f64>) -> Vec<f64> fail
     let (rows, cols) = table_like(x, m.near.x.shape()[1])?
     let out: Vec<f64> = []
     for i in 0..rows {
-        let near = closest(m.near.x.values(), cols, x.values()[i * cols..i * cols + cols], m.near.k, m.near.metric)
+        let near = m.near.near(x.values()[i * cols..i * cols + cols])
         let s: f64 = 0.0
         let n: f64 = 0.0
         for p in near { let w = pull_of(p.0, near, m.near.weights, m.near.metric); s += w * m.y[p.1]; n += w }

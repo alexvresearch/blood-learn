@@ -239,7 +239,7 @@ test "sgd, extra trees, adaboost regressor, bagging and spectral clustering lear
     let yr: [f64] = [0.0, 1.0, 1.0, 2.0, 10.0, 11.0, 11.0, 12.0]
     let sr = SGDRegressor { eta0: 0.02, max_iter: 400, tol: 1e-6, shuffle: .None }.fit(x, yr)?
     assert r2_score(yr, sr.predict(x)?)? > 0.9
-    let sc = SGDClassifier { loss: .LogLoss, eta0: 0.1, max_iter: 200, shuffle: .None }.fit(x, y)?
+    let sc = SGDClassifier { loss: .LogLoss, learning_rate: .InvScaling, eta0: 0.1, power_t: 0.25, max_iter: 200, shuffle: .None }.fit(x, y)?
     assert accuracy_score(y, sc.predict(x)?)? == 1.0
     let etc = ExtraTreeClassifier { seed: 3 }.fit(x, y)?
     assert accuracy_score(y, etc.predict(x)?)? >= 0.75
@@ -496,4 +496,151 @@ test "histogram boosting, birch, bayesian gmm, lda, nca, elliptic envelope, dict
     assert ct.shape() == [8, 2]
     let pipe_out = pipeline<Error>(xq, { a => StandardScaler {}.fit(a)?.transform(a)? }, { z => Ridge { alpha: 0.1 }.fit(z, [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0])?.predict(z)? })?
     assert pipe_out.len() == 8
+}
+
+fn wave_table(n: u64, d: u64) -> arr.Array<f64> fails { arr.Error } {
+    let v: Vec<f64> = []
+    for i in 0..n { for j in 0..d {
+        v.push((0.17 * (i + 1).to_f64() * (j + 1).to_f64()).sin() + 0.3 * (0.11 * (i + 3).to_f64() * (j + 2).to_f64()).cos())
+    } }
+    arr.from_vec<f64>(move v, [n, d])?
+}
+fn close(a: f64, b: f64, eps: f64) -> bool { (a - b).abs() <= eps }
+fn close_all(a: [f64], b: [f64], eps: f64) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if !close(a[i], b[i], eps) { return false } }
+    true
+}
+fn same_labels(a: [i64], b: [i64]) -> bool { a == b }
+/// Brute-force Euclidean neighbours, nearest first. Earlier rows win distance ties.
+fn brute_near(x: arr.Array<f64>, q: [f64], k: u64) -> Vec<u64> {
+    let cols = x.shape()[1]
+    let rows = x.shape()[0]
+    let near: Vec<(f64, u64)> = []
+    for r in 0..rows {
+        let d: f64 = 0.0
+        for j in 0..cols { let gap = q[j] - x.values()[r * cols + j]; d += gap * gap }
+        if near.len() == k {
+            let far = near[k - 1]
+            if d > far.0 || (d == far.0 && r >= far.1) { continue }
+            near.truncate(k - 1)
+        }
+        let at = near.len()
+        near.push((d, r))
+        while at > 0 && (d < near[at - 1].0 || (d == near[at - 1].0 && r < near[at - 1].1)) {
+            near[at] = near[at - 1]
+            at -= 1
+        }
+        near[at] = (d, r)
+    }
+    [p.1 for p in near]
+}
+test "sgd, histogram boosting, tsne, hdbscan and pipelines match recorded answers" {
+    let x = grid([
+        0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0,
+        5.0, 5.0, 6.0, 5.0, 5.0, 6.0, 6.0, 6.0,
+    ], 8, 2)?
+    let y: [i64] = [0, 0, 0, 0, 1, 1, 1, 1]
+    let yr: [f64] = [0.0, 1.0, 1.0, 2.0, 10.0, 11.0, 11.0, 12.0]
+    let sr = SGDRegressor { eta0: 0.02, max_iter: 400, tol: 1e-6, shuffle: .None }.fit(x, yr)?
+    assert close_all(sr.coef, [1.0017463381412537, 0.9955967605670456], 1e-9)
+    assert close(sr.intercept, 0.014268152418614384, 1e-9)
+    assert close_all(sr.predict(x)?, [0.014268152418614384, 1.016014490559868, 1.00986491298566, 2.0116112511269137, 10.00098364596011, 11.002729984101364, 10.996580406527157, 11.99832674466841], 1e-9)
+    let sc = SGDClassifier { loss: .LogLoss, learning_rate: .InvScaling, eta0: 0.1, power_t: 0.25, max_iter: 200, shuffle: .None }.fit(x, y)?
+    assert close_all(sc.coef[0], [0.5516982670490028, 0.5522320188453369], 1e-9)
+    assert close(sc.intercept[0], -2.194213715692396, 1e-9)
+    assert same_labels(sc.predict(x)?, y)
+    let hbr = HistGradientBoostingRegressor { max_iter: 30, max_depth: 2, min_samples_leaf: 2 }.fit(x, yr)?
+    assert close_all(hbr.predict(x)?, [0.41784692347072994, 1.2119557913760812, 1.2119557913760814, 2.0060646592814315, 9.993935340718568, 10.788044208623917, 10.78804420862392, 11.582153076529268], 1e-8)
+    let hbc = HistGradientBoostingClassifier { max_iter: 20, max_depth: 2, min_samples_leaf: 2 }.fit(x, y)?
+    assert same_labels(hbc.predict(x)?, y)
+    assert close(hbc.predict_proba(x)?.values()[1], 0.06551360197733419, 1e-8)
+    let ts = TSNE { n_components: 2, perplexity: 3.0, learning_rate: 50.0, max_iter: 250, seed: 2 }.fit_transform(x)?
+    assert ts.shape() == [8, 2]
+    assert trustworthiness(x, ts, 3)? == 1.0
+    let hd = HDBSCAN { min_cluster_size: 3 }.fit_predict(x)?
+    assert same_labels(hd, [0, 0, 0, 0, 1, 1, 1, 1])
+    let z = StandardScaler {}.fit(x)?.transform(x)?
+    let ridge = Ridge { alpha: 0.1 }.fit(z, yr)?
+    assert close_all(ridge.predict(z)?, [0.03799318071115465, 1.0316609839259598, 1.0316609839259634, 2.0253287871407695, 9.974671212859231, 10.968339016074037, 10.96833901607404, 11.962006819288845], 1e-9)
+    let logr = LogisticRegression { c: 1.0 }.fit(z, y)?
+    assert same_labels(logr.predict(z)?, y)
+    assert close(logr.predict_proba(z)?.values()[0], 0.9102053963930986, 1e-6)
+    let xa = wave_table(80, 3)?
+    let yr2: Vec<f64> = [1.5 * xa.values()[i * 3] - 2.0 * xa.values()[i * 3 + 1] + 0.7 * xa.values()[i * 3 + 2] + 0.3 for i in 0u64..80]
+    let ya: Vec<i64> = [if xa.values()[i * 3] > 0.0 { 1 } else { 0 } for i in 0u64..80]
+    let yc: Vec<i64> = [if xa.values()[i * 3] < -0.2 { 0 } else if xa.values()[i * 3] < 0.2 { 1 } else { 2 } for i in 0u64..80]
+    let q = take_rows(xa, [0, 1, 2, 3, 4])?
+    let sr2 = SGDRegressor { shuffle: .None, max_iter: 2000, tol: 1e-6 }.fit(xa, yr2)?
+    assert close_all(sr2.coef, [1.493789880313342, -1.9946775642547663, 0.7000320844066967], 1e-9)
+    assert close(sr2.intercept, 0.2996745340874053, 1e-9)
+    assert close_all(sr2.predict(q)?, [0.3067440775907036, 0.23762182605740476, 0.15570611915126642, 0.07798169517085798, 0.04160600325155667], 1e-9)
+    assert close(r2_score(yr2, sr2.predict(xa)?)?, 0.9999906648812137, 1e-12)
+    let sc2 = SGDClassifier { loss: .Hinge, learning_rate: .InvScaling, eta0: 0.01, power_t: 0.25, shuffle: .None, max_iter: 2000, tol: 1e-6 }.fit(xa, ya)?
+    assert close_all(sc2.coef[0], [3.4178968070766014, 0.3935105233027351, 0.8404224704571255], 1e-9)
+    assert close(sc2.intercept[0], -0.29919537440581223, 1e-9)
+    assert accuracy_score(ya, sc2.predict(xa)?)? == 0.975
+    let sc2o = SGDClassifier { loss: .Hinge, shuffle: .None, max_iter: 2000, tol: 1e-6 }.fit(xa, ya)?
+    assert close_all(sc2o.coef[0], [37.7391287450199, 9.460721850016412, 10.317975827918858], 1e-8)
+    assert close(sc2o.intercept[0], -6.605595735703266, 1e-9)
+    assert close_all(sc2o.decision_function(q)?.values().to_vec(), [19.24081506836285, 28.056645154583173, 33.278028344168504, 34.54512387341172, 32.230088467758655], 1e-8)
+    assert accuracy_score(ya, sc2o.predict(xa)?)? == 0.975
+    let sc3 = SGDClassifier { loss: .LogLoss, shuffle: .None, max_iter: 2000, tol: 1e-6 }.fit(xa, yc)?
+    assert close_all(sc3.coef[0], [-21.577634854429817, -4.4821444701985085, -4.943703094967568], 1e-8)
+    assert close_all(sc3.coef[2], [31.241812833222358, 3.4306486465733053, 9.278313180040126], 1e-6)
+    assert same_labels(sc3.predict(q)?, [2, 2, 2, 2, 2])
+    assert accuracy_score(yc, sc3.predict(xa)?)? == 0.975
+    let hbr2 = HistGradientBoostingRegressor { max_iter: 40, max_depth: 3, min_samples_leaf: 5 }.fit(xa, yr2)?
+    assert close_all(hbr2.predict(q)?, [0.12352987181473124, 0.12500339486760104, 0.1546248446311469, 0.06390711355795049, 0.09815875259277017], 1e-8)
+    assert close(r2_score(yr2, hbr2.predict(xa)?)?, 0.9945623872921, 1e-9)
+    let hbc2 = HistGradientBoostingClassifier { max_iter: 30, max_depth: 3, min_samples_leaf: 5 }.fit(xa, ya)?
+    assert same_labels(hbc2.predict(q)?, [1, 1, 1, 1, 1])
+    assert close(hbc2.predict_proba(q)?.values()[1], 0.9770971351726196, 1e-8)
+    assert accuracy_score(ya, hbc2.predict(xa)?)? == 1.0
+    let hbc3 = HistGradientBoostingClassifier { max_iter: 30, max_depth: 3, min_samples_leaf: 5 }.fit(xa, yc)?
+    assert same_labels(hbc3.predict(q)?, [2, 2, 2, 2, 2])
+    assert accuracy_score(yc, hbc3.predict(xa)?)? == 1.0
+    let v: Vec<f64> = []
+    for i in 0u64..20 { v.push(0.15 * i.to_f64().sin()); v.push(0.15 * (i.to_f64() * 1.3).cos()) }
+    for i in 0u64..20 { v.push(8.0 + 0.15 * (i.to_f64() * 0.7).sin()); v.push(8.0 + 0.15 * i.to_f64().cos()) }
+    let xb = arr.from_vec<f64>(v.clone(), [40, 2])?
+    let blobs = HDBSCAN { min_cluster_size: 5 }.fit_predict(xb)?
+    assert blobs[0] == blobs[19] && blobs[20] == blobs[39] && blobs[0] != blobs[20]
+    for i in 0u64..20 { assert blobs[i] == blobs[0] }
+    for i in 20u64..40 { assert blobs[i] == blobs[20] }
+    v.push(40.0)
+    v.push(40.0)
+    let marked = HDBSCAN { min_cluster_size: 5 }.fit_predict(arr.from_vec<f64>(v, [41, 2])?)?
+    assert marked[40] == -1
+    assert marked[0] == marked[19] && marked[20] == marked[39] && marked[0] != marked[20]
+    let pipe = PipelineRegressor { transforms: [.Standard(StandardScaler {})], model: .Ridge(Ridge { alpha: 0.1 }) }.fit(xa, yr2)?
+    assert close_all(pipe.predict(q)?, [0.30683913546711095, 0.23746942808909935, 0.15561195517638168, 0.07829416069237011, 0.04264063645731617], 1e-9)
+    let held = take_rows(xa, [10, 40])?
+    let scaled = StandardScaler {}.fit(xa)?.transform(xa)?
+    let ridge2 = Ridge { alpha: 0.1 }.fit(scaled, yr2)?
+    assert close_all(pipe.predict(held)?, ridge2.predict(pipe.transform(held)?)?, 1e-12)
+    let pipec = PipelineClassifier { transforms: [.Standard(StandardScaler {})], model: .Logistic(LogisticRegression { c: 1.0, tol: 1e-12 }) }.fit(xa, ya)?
+    assert same_labels(pipec.predict(q)?, [1, 1, 1, 1, 1])
+    assert close_all(pipec.predict_proba(q)?.values().to_vec(), [0.077442323763654, 0.922557676236346, 0.0359238773208168, 0.9640761226791832, 0.0220255124516248, 0.9779744875483752, 0.0186430074219941, 0.9813569925780059, 0.0210305053511468, 0.9789694946488532], 1e-9)
+    let fu = FeatureUnion { parts: [.Standard(StandardScaler {}), .MinMax(MinMaxScaler {})] }.fit(xa)?
+    assert fu.transform(xa)?.shape() == [80, 6]
+    let ct = ColumnTransformer { parts: [
+        ColumnSplit { columns: [0, 1], transform: .Standard(StandardScaler {}) },
+        ColumnSplit { columns: [2], transform: .MinMax(MinMaxScaler {}) },
+    ] }.fit(xa)?
+    assert close_all(ct.transform(xa)?.values()[0..6].to_vec(), [0.5774856117737582, 0.6289542798253651, 0.7215943664241544, 0.7551979186301332, 0.9239948397579459, 0.8120993202737129], 1e-9)
+    let kn = KNeighborsClassifier { n_neighbors: 5 }.fit(xa, ya)?
+    assert accuracy_score(ya, kn.predict(xa)?)? == 0.9625
+    let near = nearest_neighbors(xa, 5)?
+    let (dist, which) = near.kneighbors(xa)?
+    for i in 0u64..80 {
+        let want = brute_near(xa, xa.values()[i * 3..i * 3 + 3], 5)
+        assert which[i * 5..i * 5 + 5] == want
+        assert which[i * 5] == i
+        assert dist.values()[i * 5] == 0.0
+    }
+    let query = grid([0.1, -0.2, 0.3], 1, 3)?
+    let (qd, qi) = near.kneighbors(query)?
+    assert qi == brute_near(xa, [0.1, -0.2, 0.3], 5)
+    assert close_all(qd.values().to_vec(), [0.24039715474188456, 0.454887812214206, 0.49774093421061155, 0.6592923731128263, 0.6944988976253371], 1e-9)
 }

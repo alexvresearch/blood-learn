@@ -291,6 +291,7 @@ pub fn LogLinear.predict(m: LogLinear, x: arr.Array<f64>) -> Vec<f64> fails { Er
 /// bends, and gives the loss. Weights are laid out per prediction, with the intercept last.
 priv fn newton(
     v: [f64], rows: u64, cols: u64, k: u64, l2: f64, intercept: bool, move w: Vec<f64>,
+    tol: f64 = 1e-12,
     loss: (u64, [f64], mut [f64]) -> f64 from {},
 ) -> Vec<f64> fails { Error } {
     let m = cols + 1
@@ -341,7 +342,7 @@ priv fn newton(
             solve_spd(move h, n, g.clone())?
         } }
         let slope = dot(g, step)
-        if slope <= 1e-22 * (1.0 + value.abs()) { return move w }
+        if slope <= std.f64.max(tol, 1e-22) * (1.0 + value.abs()) { return move w }
         let scale: f64 = 1.0
         let moved = false
         for _ in 0u64..50 {
@@ -387,7 +388,7 @@ priv fn two_or_more(y: [i64], rows: u64) -> (Vec<i64>, Vec<u64>) fails { Error }
 
 /// Logistic regression, for two or more classes. `c` is the inverse of the penalty's strength.
 @derive(Copy)
-pub struct LogisticRegression { pub c: f64 = 1.0, pub fit_intercept: bool = true }
+pub struct LogisticRegression { pub c: f64 = 1.0, pub fit_intercept: bool = true, pub tol: f64 = 0.0001 }
 pub struct Logistic { pub linear: LinearClassifier }
 pub fn LogisticRegression.fit(o: LogisticRegression, x: arr.Array<f64>, y: [i64]) -> Logistic fails { Error } {
     need(o.c > 0.0, "c")?
@@ -397,14 +398,14 @@ pub fn LogisticRegression.fit(o: LogisticRegression, x: arr.Array<f64>, y: [i64]
     let l2 = 1.0 / o.c
     let start: Vec<f64> = [0.0 for _ in 0..k * (cols + 1)]
     let w = if k == 1 {
-        newton(x.values(), rows, cols, 1, l2, o.fit_intercept, move start) { i, z, mut out =>
+        newton(x.values(), rows, cols, 1, l2, o.fit_intercept, move start, o.tol) { i, z, mut out =>
             let p = sigmoid(z[0])
             out[0] = p - (if codes[i] == 1 { 1.0 } else { 0.0 })
             out[1] = p * (1.0 - p)
             softplus(if codes[i] == 1 { -z[0] } else { z[0] })
         }?
     } else {
-        newton(x.values(), rows, cols, k, l2, o.fit_intercept, move start) { i, z, mut out =>
+        newton(x.values(), rows, cols, k, l2, o.fit_intercept, move start, o.tol) { i, z, mut out =>
             let t = log_sum(z)
             for a in 0..k { out[a] = (z[a] - t).exp() }
             for a in 0..k { for b in 0..k { out[k + a * k + b] = out[a] * ((if a == b { 1.0 } else { 0.0 }) - out[b]) } }

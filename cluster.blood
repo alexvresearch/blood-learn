@@ -104,8 +104,8 @@ pub fn DBSCAN.fit_predict(o: DBSCAN, x: arr.Array<f64>) -> Vec<i64> fails { Erro
     for i in 0..rows { for j in 0..i + 1 {
         let a = v[i * cols..i * cols + cols]
         let b = v[j * cols..j * cols + cols]
-        let d = if o.metric == .Euclidean { squared(a, b).sqrt() } else { distance(a, b, o.metric) }
-        if d <= o.eps { near[i].push(j); if i != j { near[j].push(i) } }
+        let hit = if o.metric == .Euclidean { squared(a, b) <= o.eps * o.eps } else { distance(a, b, o.metric) <= o.eps }
+        if hit { near[i].push(j); if i != j { near[j].push(i) } }
     } }
     let out: Vec<i64> = [-1i64 for _ in 0..rows]
     let next: i64 = 0

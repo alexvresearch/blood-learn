@@ -256,12 +256,56 @@ pub fn MultiTaskElasticNetCV.fit(o: MultiTaskElasticNetCV, x: arr.Array<f64>, y:
 @derive(Copy, std.Eq)
 pub enum RegLoss { SquaredError, Huber(f64) }
 
-/// `SGDRegressor`: stochastic gradient descent for linear regression with L2 penalty and inverse
-/// scaling learning rate `eta0 / t^power_t`.
+/// Learning-rate schedule. Names match scikit-learn's `learning_rate`.
+@derive(Copy, std.Eq)
+pub enum LearnRate { Optimal, InvScaling, Constant, Adaptive }
+
+/// Bottou span that makes the first optimal step equal the heuristic initial rate.
+priv fn optimal_span(alpha: f64, dloss: f64) -> f64 {
+    let typw = (1.0 / alpha.sqrt()).sqrt()
+    let eta0 = typw / std.f64.max(1.0, dloss)
+    1.0 / (eta0 * alpha)
+}
+priv fn clf_start_slope(loss: ClfLoss, typw: f64) -> f64 {
+    let z = -typw
+    match loss {
+        .Hinge => -1.0
+        .LogLoss => if z > 18.0 { (-z).exp() * -1.0 } else if z < -18.0 { -1.0 } else { -1.0 / (z.exp() + 1.0) }
+        .ModifiedHuber => {
+            if z >= 1.0 { 0.0 }
+            else if z >= -1.0 { -2.0 * (1.0 - z) }
+            else { -4.0 }
+        }
+    }
+}
+priv fn reg_start_slope(loss: RegLoss, typw: f64) -> f64 {
+    let r = -typw - 1.0
+    match loss {
+        .SquaredError => r
+        .Huber(c) => if r.abs() <= c { r } else if r > 0.0 { c } else { -c }
+    }
+}
+priv fn step_eta(rate: LearnRate, eta0: f64, power_t: f64, alpha: f64, span: f64, t: f64, pace: f64) -> f64 {
+    match rate {
+        .Optimal => 1.0 / (alpha * (span + t - 1.0))
+        .InvScaling => eta0 / t.pow(power_t)
+        .Constant => eta0
+        .Adaptive => pace
+    }
+}
+priv fn rate_ok(rate: LearnRate, alpha: f64, eta0: f64) -> bool fails { Error } {
+    if rate == .Optimal { need(alpha > 0.0, "alpha")? }
+    else { need(eta0 > 0.0, "eta0")? }
+    true
+}
+
+/// `SGDRegressor`: stochastic gradient descent for linear regression with L2 penalty.
+/// The default schedule is inverse scaling, as in scikit-learn.
 @derive(Copy)
 pub struct SGDRegressor {
     pub loss: RegLoss = .SquaredError,
     pub alpha: f64 = 0.0001,
+    pub learning_rate: LearnRate = .InvScaling,
     pub eta0: f64 = 0.01,
     pub power_t: f64 = 0.25,
     pub fit_intercept: bool = true,
@@ -272,7 +316,7 @@ pub struct SGDRegressor {
 
 pub fn SGDRegressor.fit(o: SGDRegressor, x: arr.Array<f64>, y: [f64]) -> LinearModel fails { Error } {
     need(o.alpha >= 0.0, "alpha")?
-    need(o.eta0 > 0.0, "eta0")?
+    let _ = rate_ok(o.learning_rate, o.alpha, o.eta0)?
     let (rows, cols) = table(x)?
     same_len(rows, y.len())?
     all_finite(y)?
@@ -282,6 +326,9 @@ pub fn SGDRegressor.fit(o: SGDRegressor, x: arr.Array<f64>, y: [f64]) -> LinearM
     let order_idx = [i for i in 0..rows]
     let r = std.rand.seeded(o.shuffle ?? 0)
     let t: f64 = 1.0
+    let typw = if o.alpha > 0.0 { (1.0 / o.alpha.sqrt()).sqrt() } else { 0.0 }
+    let span = if o.learning_rate == .Optimal { optimal_span(o.alpha, reg_start_slope(o.loss, typw)) } else { 0.0 }
+    let pace = o.eta0
     let best = std.f64.INFINITY
     let stuck: u64 = 0
     for _ in 0..o.max_iter {
@@ -299,8 +346,8 @@ pub fn SGDRegressor.fit(o: SGDRegressor, x: arr.Array<f64>, y: [f64]) -> LinearM
                     else { epoch_loss += eps * (a - 0.5 * eps); if diff > 0.0 { eps } else { -eps } }
                 }
             }
-            let eta = o.eta0 / t.pow(o.power_t)
-            let decay = 1.0 - eta * o.alpha
+            let eta = step_eta(o.learning_rate, o.eta0, o.power_t, o.alpha, span, t, pace)
+            let decay = std.f64.max(0.0, 1.0 - eta * o.alpha)
             for j in 0..cols { w[j] = decay * w[j] - eta * grad * row[j] }
             if o.fit_intercept { b -= eta * grad }
             t += 1.0
@@ -308,7 +355,10 @@ pub fn SGDRegressor.fit(o: SGDRegressor, x: arr.Array<f64>, y: [f64]) -> LinearM
         let avg = epoch_loss / rows.to_f64()
         if avg > best - o.tol { stuck += 1 } else { stuck = 0 }
         best = std.f64.min(best, avg)
-        if stuck >= 5 { break }
+        if stuck >= 5 {
+            if o.learning_rate == .Adaptive && pace > 1e-6 { pace /= 5.0; stuck = 0 }
+            else { break }
+        }
     }
     LinearModel { coef: move w, intercept: b }
 }
@@ -318,12 +368,14 @@ pub fn SGDRegressor.fit(o: SGDRegressor, x: arr.Array<f64>, y: [f64]) -> LinearM
 pub enum ClfLoss { Hinge, LogLoss, ModifiedHuber }
 
 /// `SGDClassifier`: stochastic gradient descent linear classifier (one-vs-rest for > 2 classes).
+/// The default schedule is the optimal rate, as in scikit-learn.
 @derive(Copy)
 pub struct SGDClassifier {
     pub loss: ClfLoss = .Hinge,
     pub alpha: f64 = 0.0001,
-    pub eta0: f64 = 0.01,
-    pub power_t: f64 = 0.25,
+    pub learning_rate: LearnRate = .Optimal,
+    pub eta0: f64 = 0.0,
+    pub power_t: f64 = 0.5,
     pub fit_intercept: bool = true,
     pub max_iter: u64 = 1000,
     pub tol: f64 = 0.001,
@@ -332,18 +384,21 @@ pub struct SGDClassifier {
 
 pub fn SGDClassifier.fit(o: SGDClassifier, x: arr.Array<f64>, y: [i64]) -> LinearClassifier fails { Error } {
     need(o.alpha >= 0.0, "alpha")?
-    need(o.eta0 > 0.0, "eta0")?
+    let _ = rate_ok(o.learning_rate, o.alpha, o.eta0)?
     let (rows, cols) = table(x)?
     let (classes, codes) = two_or_more(y, rows)?
     let v = x.values()
     let out = LinearClassifier { classes: move classes, coef: [], intercept: [] }
     let first: u64 = if out.classes.len() == 2 { 1 } else { 0 }
+    let typw = if o.alpha > 0.0 { (1.0 / o.alpha.sqrt()).sqrt() } else { 0.0 }
+    let span = if o.learning_rate == .Optimal { optimal_span(o.alpha, clf_start_slope(o.loss, typw)) } else { 0.0 }
     for k in first..out.classes.len() {
         let w: Vec<f64> = [0.0 for _ in 0..cols]
         let b: f64 = 0.0
         let order_idx = [i for i in 0..rows]
         let r = std.rand.seeded(o.shuffle ?? 0)
         let t: f64 = 1.0
+        let pace = o.eta0
         let best = std.f64.INFINITY
         let stuck: u64 = 0
         for _ in 0..o.max_iter {
@@ -362,8 +417,8 @@ pub fn SGDClassifier.fit(o: SGDClassifier, x: arr.Array<f64>, y: [i64]) -> Linea
                         else { epoch_loss += -4.0 * z; -4.0 * label }
                     }
                 }
-                let eta = o.eta0 / t.pow(o.power_t)
-                let decay = 1.0 - eta * o.alpha
+                let eta = step_eta(o.learning_rate, o.eta0, o.power_t, o.alpha, span, t, pace)
+                let decay = std.f64.max(0.0, 1.0 - eta * o.alpha)
                 for j in 0..cols { w[j] = decay * w[j] - eta * dloss * row[j] }
                 if o.fit_intercept { b -= eta * dloss }
                 t += 1.0
@@ -371,7 +426,10 @@ pub fn SGDClassifier.fit(o: SGDClassifier, x: arr.Array<f64>, y: [i64]) -> Linea
             let avg = epoch_loss / rows.to_f64()
             if avg > best - o.tol { stuck += 1 } else { stuck = 0 }
             best = std.f64.min(best, avg)
-            if stuck >= 5 { break }
+            if stuck >= 5 {
+                if o.learning_rate == .Adaptive && pace > 1e-6 { pace /= 5.0; stuck = 0 }
+                else { break }
+            }
         }
         out.coef.push(move w)
         out.intercept.push(b)
