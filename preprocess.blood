@@ -20,16 +20,21 @@ priv fn or_one(x: f64) -> f64 { if x == 0.0 { 1.0 } else { x } }
 /// Mean 0 and standard deviation 1. Constant columns are only shifted.
 @derive(Copy)
 pub struct StandardScaler { pub with_mean: bool = true, pub with_std: bool = true }
-pub fn StandardScaler.fit(o: StandardScaler, x: arr.Array<f64>) -> Scaler fails { Error } {
+pub fn StandardScaler.fit(o: StandardScaler, x: arr.Array<f64>, sample_weight: Option<Vec<f64>> = .None) -> Scaler fails { Error } {
     let (rows, cols) = table(x)?
+    let sw = sample_weights(rows, sample_weight)?
+    let mass: f64 = 0.0
+    for t in sw { mass += t }
     let v = x.values()
-    let means = column_means(v, rows, cols)
+    let means: Vec<f64> = [0.0 for _ in 0..cols]
+    for i in 0..rows { for j in 0..cols { means[j] += sw[i] * v[i * cols + j] } }
+    for j in 0..cols { means[j] /= mass }
     let s: Vec<f64> = [0.0 for _ in 0..cols]
     let varies: Vec<bool> = [false for _ in 0..cols]
-    for i in 0..rows { for j in 0..cols { let d = v[i * cols + j] - means[j]; s[j] += d * d; if v[i * cols + j] != v[j] { varies[j] = true } } }
+    for i in 0..rows { for j in 0..cols { let d = v[i * cols + j] - means[j]; s[j] += sw[i] * d * d; if v[i * cols + j] != v[j] { varies[j] = true } } }
     Scaler {
         shift: if o.with_mean { means.clone() } else { [0.0 for _ in 0..cols] },
-        scale: [if o.with_std && varies[j] { or_one((s[j] / rows.to_f64()).sqrt()) } else { 1.0 } for j in 0..cols],
+        scale: [if o.with_std && varies[j] { or_one((s[j] / mass).sqrt()) } else { 1.0 } for j in 0..cols],
     }
 }
 /// The smallest value becomes `low` and the largest `high`.

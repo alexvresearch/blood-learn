@@ -562,6 +562,51 @@ pub fn BernoulliNB.fit_csr(o: BernoulliNB, x: Csr, y: [i64], sample_weight: Opti
     } }
     BernoulliModel { model: ScoreClassifier { classes: move classes, kind: .Linear { weight: move w, start: move start }, cols: x.cols } }
 }
+/// Squared epsilon-insensitive Newton step on sparse rows. The intercept is penalised.
+priv fn svr_csr(x: Csr, y: [f64], c: f64, epsilon: f64, sw: [f64]) -> Vec<f64> fails { Error } {
+    let cols = x.cols
+    let m = cols + 2
+    let w: Vec<f64> = [0.0 for _ in 0..m]
+    for _ in 0u64..80 {
+        let g: Vec<f64> = [w[j] for j in 0..cols + 1]
+        g.push(0.0)
+        let h: Vec<f64> = [0.0 for _ in 0..m * m]
+        for j in 0..cols + 1 { h[j * m + j] = 1.0 }
+        for i in 0..x.rows {
+            let z = w[cols] + csr_dot(x, i, w[0..cols])
+            let e = z - y[i]
+            let far = e.abs() - epsilon
+            if far <= 0.0 { continue }
+            let t = sw[i] * 2.0 * c * far * (if e > 0.0 { 1.0 } else { -1.0 })
+            let bend = sw[i] * 2.0 * c
+            for p0 in x.indptr[i]..x.indptr[i + 1] {
+                let j = x.indices[p0]
+                g[j] += t * x.data[p0]
+                let bj = bend * x.data[p0]
+                for p1 in x.indptr[i]..p0 + 1 { h[j * m + x.indices[p1]] += bj * x.data[p1] }
+                h[j * m + cols] += bj
+            }
+            g[cols] += t
+            h[cols * m + cols] += bend
+        }
+        for j in 0..cols { h[cols * m + j] = h[j * m + cols] }
+        for j in 1..cols + 1 { for k in 0..j { h[k * m + j] = h[j * m + k] } }
+        h[(cols + 1) * m + cols + 1] = 1.0
+        let step = solve_spd(h.clone(), m, g.clone())?
+        for j in 0..cols + 1 { w[j] -= step[j] }
+    }
+    w.truncate(cols + 1)
+    move w
+}
+pub fn LinearSVR.fit_csr(o: LinearSVR, x: Csr, y: [f64], sample_weight: Option<Vec<f64>> = .None) -> LinearModel fails { Error } {
+    need(o.c > 0.0, "c")?
+    need(o.epsilon >= 0.0, "epsilon")?
+    same_len(x.rows, y.len())?
+    all_finite(y)?
+    let sw = sample_weights(x.rows, sample_weight)?
+    let w = svr_csr(x, y, o.c, o.epsilon, sw)?
+    LinearModel { coef: w[0..x.cols].to_vec(), intercept: w[x.cols] }
+}
 pub fn SGDClassifier.fit_csr(o: SGDClassifier, x: Csr, y: [i64], sample_weight: Option<Vec<f64>> = .None) -> LinearClassifier fails { Error } {
     need(o.alpha >= 0.0, "alpha")?
     let _ = rate_ok(o.learning_rate, o.alpha, o.eta0)?

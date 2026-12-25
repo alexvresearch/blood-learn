@@ -176,16 +176,18 @@ pub fn consensus_score(
 /// one-vs-rest targets in `{-1, 1}` (shared `alpha` across classes, matching `alpha_per_target=False`).
 pub struct RidgeClassifierCV { pub alphas: Vec<f64> = [0.1, 1.0, 10.0], pub fit_intercept: bool = true }
 
-pub fn RidgeClassifierCV.fit(o: RidgeClassifierCV, x: arr.Array<f64>, y: [i64]) -> (LinearClassifier, f64) fails { Error } {
+pub fn RidgeClassifierCV.fit(o: RidgeClassifierCV, x: arr.Array<f64>, y: [i64], sample_weight: Option<Vec<f64>> = .None) -> (LinearClassifier, f64) fails { Error } {
     let (rows, cols) = table(x)?
     let (classes, codes) = two_or_more(y, rows)?
+    let sw = if sample_weight is .Some(_) { sample_weights(rows, sample_weight.clone())? } else { [] }
+    let mass = if sw.is_empty() { rows.to_f64() } else { let s: f64 = 0.0; for t in sw { s += t }; s }
     let k = if classes.len() == 2 { 1u64 } else { classes.len() }
     let first = if classes.len() == 2 { 1u64 } else { 0u64 }
     let ys: Vec<Vec<f64>> = []
     let cs: Vec<Centred> = []
     for t in first..classes.len() {
         let target: Vec<f64> = [if c == t { 1.0 } else { -1.0 } for c in codes]
-        cs.push(centre(x, target, o.fit_intercept)?)
+        cs.push(if sw.is_empty() { centre(x, target, o.fit_intercept)? } else { centre_weighted(x, target, o.fit_intercept, sw.clone())? })
         ys.push(move target)
     }
     let g0 = gram(cs[0], 0.0)
@@ -200,7 +202,7 @@ pub fn RidgeClassifierCV.fit(o: RidgeClassifierCV, x: arr.Array<f64>, y: [i64]) 
         for i in 0..rows {
             let row = cs[0].a[i * cols..i * cols + cols]
             let z = forward(l, cols, row.to_vec())
-            let own = dot(z, z) + (if o.fit_intercept { 1.0 / rows.to_f64() } else { 0.0 })
+            let own = dot(z, z) + (if o.fit_intercept { 1.0 / mass } else { 0.0 })
             let denom = 1.0 - own
             for t in 0..k {
                 let e = (cs[t].b[i] - dot(row, ws[t])) / denom
@@ -211,7 +213,7 @@ pub fn RidgeClassifierCV.fit(o: RidgeClassifierCV, x: arr.Array<f64>, y: [i64]) 
         if better { best = .Some((miss, alpha)) }
     }
     let .Some(b) = best else { fail Error.BadOption { name: "alphas" } }
-    (RidgeClassifier { alpha: b.1, fit_intercept: o.fit_intercept }.fit(x, y)?, b.1)
+    (RidgeClassifier { alpha: b.1, fit_intercept: o.fit_intercept }.fit(x, y, sample_weight)?, b.1)
 }
 
 /// `MultiTaskLassoCV` and `MultiTaskElasticNetCV`: chooses `alpha` by unshuffled k-fold mean
@@ -572,22 +574,32 @@ pub fn AdaBoostedRegressor.predict(m: AdaBoostedRegressor, x: arr.Array<f64>) ->
     move out
 }
 
+priv fn weighted_row(sw: [f64], mass: f64, pick: f64) -> u64 {
+    let seen: f64 = 0.0
+    for i in 0..sw.len() { seen += sw[i]; if seen >= pick { return i } }
+    sw.len() - 1
+}
 /// `BaggingRegressor`: fits `n_estimators` models on bootstrap samples and averages predictions.
 pub fn bagging_regress<E>(
     x: arr.Array<f64>, y: [f64], q: arr.Array<f64>,
     n_estimators: u64 = 10, max_samples: f64 = 1.0, seed: u64 = 0,
+    sample_weight: Option<Vec<f64>> = .None,
     fit_predict: (arr.Array<f64>, [f64], arr.Array<f64>) -> Vec<f64> fails E,
 ) -> Vec<f64> fails { Error, E } {
     let (rows, _) = table(x)?
     same_len(rows, y.len())?
     let (qrows, _) = table(q)?
+    let plain = sample_weight is .None
+    let sw = sample_weights(rows, sample_weight)?
+    let mass: f64 = 0.0
+    for t in sw { mass += t }
     need(n_estimators > 0, "n_estimators")?
     need(max_samples > 0.0 && max_samples <= 1.0, "max_samples")?
     let draw = std.num.max((rows.to_f64() * max_samples).round().to_u64(), 1)
     let r = std.rand.seeded(seed)
     let acc: Vec<f64> = [0.0 for _ in 0..qrows]
     for _ in 0..n_estimators {
-        let idx: Vec<u64> = [r.below(rows) for _ in 0..draw]
+        let idx: Vec<u64> = if plain { [r.below(rows) for _ in 0..draw] } else { [weighted_row(sw, mass, r.range_f64(0.0, mass)) for _ in 0..draw] }
         let p = fit_predict(take_rows(x, idx)?, take(y, idx), q)?
         same_len(qrows, p.len())?
         for i in 0..qrows { acc[i] += p[i] / n_estimators.to_f64() }
@@ -599,17 +611,22 @@ pub fn bagging_regress<E>(
 pub fn bagging_classify<E>(
     x: arr.Array<f64>, y: [i64], q: arr.Array<f64>,
     n_estimators: u64 = 10, max_samples: f64 = 1.0, seed: u64 = 0,
+    sample_weight: Option<Vec<f64>> = .None,
     fit_predict: (arr.Array<f64>, [i64], arr.Array<f64>) -> Vec<i64> fails E,
 ) -> Vec<i64> fails { Error, E } {
     let (rows, _) = table(x)?
     same_len(rows, y.len())?
+    let plain = sample_weight is .None
+    let sw = sample_weights(rows, sample_weight)?
+    let mass: f64 = 0.0
+    for t in sw { mass += t }
     need(n_estimators > 0, "n_estimators")?
     need(max_samples > 0.0 && max_samples <= 1.0, "max_samples")?
     let draw = std.num.max((rows.to_f64() * max_samples).round().to_u64(), 1)
     let r = std.rand.seeded(seed)
     let answers: Vec<Vec<i64>> = []
     for _ in 0..n_estimators {
-        let idx: Vec<u64> = [r.below(rows) for _ in 0..draw]
+        let idx: Vec<u64> = if plain { [r.below(rows) for _ in 0..draw] } else { [weighted_row(sw, mass, r.range_f64(0.0, mass)) for _ in 0..draw] }
         answers.push(fit_predict(take_rows(x, idx)?, take(y, idx), q)?)
     }
     hard_vote(answers)?
@@ -678,9 +695,10 @@ pub struct BisectingKMeans { pub n_clusters: u64 = 8, pub max_iter: u64 = 300, p
 
 pub struct BisectedClusters { pub centers: arr.Array<f64>, pub labels: Vec<u64>, pub inertia: f64 }
 
-pub fn BisectingKMeans.fit(o: BisectingKMeans, x: arr.Array<f64>) -> BisectedClusters fails { Error } {
+pub fn BisectingKMeans.fit(o: BisectingKMeans, x: arr.Array<f64>, sample_weight: Option<Vec<f64>> = .None) -> BisectedClusters fails { Error } {
     let (rows, cols) = table(x)?
     need(o.n_clusters >= 1 && o.n_clusters <= rows, "n_clusters")?
+    let sw = sample_weights(rows, sample_weight)?
     let v = x.values()
     let labels: Vec<u64> = [0u64 for _ in 0..rows]
     let next_id: u64 = 1
@@ -691,15 +709,18 @@ pub fn BisectingKMeans.fit(o: BisectingKMeans, x: arr.Array<f64>) -> BisectedClu
         for c in 0..next_id {
             let member: Vec<u64> = [i for i in 0..rows if labels[i] == c]
             if member.len() < 2 { continue }
+            let mass: f64 = 0.0
+            for i in member { mass += sw[i] }
+            if mass == 0.0 { continue }
             let mean: Vec<f64> = [0.0 for _ in 0..cols]
-            for i in member { for j in 0..cols { mean[j] += v[i * cols + j] / member.len().to_f64() } }
+            for i in member { for j in 0..cols { mean[j] += sw[i] * v[i * cols + j] / mass } }
             let sse: f64 = 0.0
-            for i in member { for j in 0..cols { let d = v[i * cols + j] - mean[j]; sse += d * d } }
+            for i in member { for j in 0..cols { let d = v[i * cols + j] - mean[j]; sse += sw[i] * d * d } }
             if sse > best_sse { best_sse = sse; best_rows = move member }
         }
         if best_rows.len() < 2 { break }
         let sub = take_rows(x, best_rows)?
-        let split = KMeans { n_clusters: 2, max_iter: o.max_iter, seed: o.seed + next_id }.fit(sub)?
+        let split = KMeans { n_clusters: 2, max_iter: o.max_iter, seed: o.seed + next_id }.fit(sub, .Some([sw[i] for i in best_rows]))?
         let moved: u64 = 0
         for p in 0..best_rows.len() {
             if split.labels[p] == 1 { labels[best_rows[p]] = next_id; moved += 1 }
@@ -711,8 +732,8 @@ pub fn BisectingKMeans.fit(o: BisectingKMeans, x: arr.Array<f64>) -> BisectedClu
     let counts: Vec<f64> = [0.0 for _ in 0..next_id]
     for i in 0..rows {
         let c = labels[i]
-        counts[c] += 1.0
-        for j in 0..cols { centers[c * cols + j] += v[i * cols + j] }
+        counts[c] += sw[i]
+        for j in 0..cols { centers[c * cols + j] += sw[i] * v[i * cols + j] }
     }
     for c in 0..next_id {
         if counts[c] > 0.0 { for j in 0..cols { centers[c * cols + j] /= counts[c] } }
@@ -720,7 +741,7 @@ pub fn BisectingKMeans.fit(o: BisectingKMeans, x: arr.Array<f64>) -> BisectedClu
     let inertia: f64 = 0.0
     for i in 0..rows {
         let c = labels[i]
-        for j in 0..cols { let d = v[i * cols + j] - centers[c * cols + j]; inertia += d * d }
+        for j in 0..cols { let d = v[i * cols + j] - centers[c * cols + j]; inertia += sw[i] * d * d }
     }
     BisectedClusters { centers: grid(move centers, next_id, cols)?, labels: move labels, inertia }
 }

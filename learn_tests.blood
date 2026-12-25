@@ -831,3 +831,32 @@ test "sample weights, sparse multiclass scores and named estimators" {
     assert lda.predict(x)?.len() == 5
     }
 }
+
+test "more sample weights and sparse linear SVR" {
+    provide { std.tasks.PoolTasks } {
+    let x = grid([0.0, 0.2, 0.1, 1.0, 0.0, 1.1, 8.0, 7.5, 8.2, 0.4, 0.3, 7.8], 4, 3)?
+    let y: [i64] = [0, 0, 1, 1]
+    let yr: [f64] = [0.0, 0.2, 2.0, 1.8]
+    let w: Vec<f64> = [1.0, 1.0, 1.0, 0.0]
+    let scaled = StandardScaler {}.fit(x, .Some(w.clone()))?
+    let scaled3 = StandardScaler {}.fit(take_rows(x, [0, 1, 2])?)?
+    assert close_all(scaled.shift, scaled3.shift, 1e-9)
+    let labels = DBSCAN { eps: 2.0, min_samples: 2 }.fit_predict(x, .Some([1.0, 1.0, 1.0, 0.0]))?
+    assert labels.len() == 4
+    let forest = IsolationForest { n_estimators: 4, max_samples: 3, seed: 1 }.fit(x, .Some(w.clone()))?
+    assert forest.score_samples(x)?.len() == 4
+    let (logit, _) = LogisticRegressionCV { cs: [0.5, 1.0], cv: 2 }.fit(x, y, .Some([1.0, 1.0, 1.0, 1.0]))?
+    assert logit.predict(x)?.len() == 4
+    let (ridge, _) = RidgeClassifierCV { alphas: [0.5, 1.0] }.fit(x, y, .Some(w.clone()))?
+    assert ridge.predict(x)?.len() == 4
+    let split = BisectingKMeans { n_clusters: 2, seed: 1 }.fit(x, .Some(w.clone()))?
+    assert split.labels.len() == 4
+    let sparse = dense_to_csr(x)?
+    let svr = LinearSVR { c: 1.0, epsilon: 0.0 }.fit_csr(sparse, yr)?
+    assert svr.predict_csr(sparse)?.len() == 4
+    let dens = KernelDensity { bandwidth: 1.0 }.fit(x, .Some(w))?
+    assert dens.score_samples(x)?.len() == 4
+    let bag = bagging_regress<Error>(x, yr, x, 4, 1.0, 2, .Some([1.0, 1.0, 1.0, 0.0])) { a, b, c => Ridge { alpha: 0.1 }.fit(a, b)?.predict(c)? }?
+    assert bag.len() == 4
+    }
+}

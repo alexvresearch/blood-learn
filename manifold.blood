@@ -430,10 +430,11 @@ pub fn HDBSCAN.fit_predict(o: HDBSCAN, x: arr.Array<f64>) -> Vec<i64> fails { Er
 @derive(Copy)
 pub struct SGDOneClassSVM { pub nu: f64 = 0.5, pub eta0: f64 = 0.01, pub max_iter: u64 = 1000, pub seed: u64 = 0 }
 pub struct SgdOneClassModel { pub coef: Vec<f64>, pub offset: f64 }
-pub fn SGDOneClassSVM.fit(o: SGDOneClassSVM, x: arr.Array<f64>) -> SgdOneClassModel fails { Error } {
+pub fn SGDOneClassSVM.fit(o: SGDOneClassSVM, x: arr.Array<f64>, sample_weight: Option<Vec<f64>> = .None) -> SgdOneClassModel fails { Error } {
     need(o.nu > 0.0 && o.nu <= 1.0, "nu")?
     need(o.eta0 > 0.0, "eta0")?
     let (rows, cols) = table(x)?
+    let sw = sample_weights(rows, sample_weight)?
     let v = x.values()
     let w: Vec<f64> = [0.0 for _ in 0..cols]
     let rho: f64 = 1.0
@@ -444,7 +445,7 @@ pub fn SGDOneClassSVM.fit(o: SGDOneClassSVM, x: arr.Array<f64>) -> SgdOneClassMo
         r.shuffle(mut order_idx)
         for i in order_idx {
             let row = v[i * cols..i * cols + cols]
-            let eta = o.eta0 / t.sqrt()
+            let eta = sw[i] * o.eta0 / t.sqrt()
             let score = dot(row, w)
             let decay = 1.0 - eta * o.nu
             if score < rho {

@@ -358,12 +358,15 @@ pub fn local_outlier_factor(x: arr.Array<f64>, n_neighbors: u64 = 20) -> Vec<f64
     [-mean_of(nums([dense[p.1] / dense[i] for p in near[i]])) for i in 0..rows]
 }
 /// Logarithm of a smooth density built from a Gaussian bump on every row of `x`.
-pub fn kernel_density(x: arr.Array<f64>, points: arr.Array<f64>, bandwidth: f64 = 1.0) -> Vec<f64> fails { Error } {
+pub fn kernel_density(x: arr.Array<f64>, points: arr.Array<f64>, bandwidth: f64 = 1.0, sample_weight: Option<Vec<f64>> = .None) -> Vec<f64> fails { Error } {
     need(bandwidth > 0.0, "bandwidth")?
     let (n, cols) = table(x)?
     let (rows, _) = table_like(points, cols)?
-    let scale = n.to_f64().ln() + cols.to_f64() * (bandwidth.ln() + 0.5 * (2.0 * std.f64.PI).ln())
-    [log_sum(nums([-squared(points.values()[i * cols..i * cols + cols], x.values()[r * cols..r * cols + cols]) / (2.0 * bandwidth * bandwidth) for r in 0..n])) - scale for i in 0..rows]
+    let sw = sample_weights(n, sample_weight)?
+    let mass: f64 = 0.0
+    for t in sw { mass += t }
+    let scale = mass.ln() + cols.to_f64() * (bandwidth.ln() + 0.5 * (2.0 * std.f64.PI).ln())
+    [log_sum(nums([sw[r].ln() - squared(points.values()[i * cols..i * cols + cols], x.values()[r * cols..r * cols + cols]) / (2.0 * bandwidth * bandwidth) for r in 0..n if sw[r] > 0.0])) - scale for i in 0..rows]
 }
 
 // --- Naive Bayes and discriminant analysis ---

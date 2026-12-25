@@ -164,13 +164,14 @@ pub fn GraphicalLasso.fit(o: GraphicalLasso, x: arr.Array<f64>) -> (arr.Array<f6
 /// `KernelDensity`: log density from a Gaussian bump on every training row.
 @derive(Copy)
 pub struct KernelDensity { pub bandwidth: f64 = 1.0 }
-pub struct FittedDensity { priv x: arr.Array<f64>, pub bandwidth: f64 }
-pub fn KernelDensity.fit(o: KernelDensity, x: arr.Array<f64>) -> FittedDensity fails { Error } {
+pub struct FittedDensity { priv x: arr.Array<f64>, pub bandwidth: f64, priv weight: Vec<f64> }
+pub fn KernelDensity.fit(o: KernelDensity, x: arr.Array<f64>, sample_weight: Option<Vec<f64>> = .None) -> FittedDensity fails { Error } {
     need(o.bandwidth > 0.0, "bandwidth")?
     let _ = table(x)?
-    FittedDensity { x: x.clone(), bandwidth: o.bandwidth }
+    let sw = sample_weights(x.shape()[0], sample_weight)?
+    FittedDensity { x: x.clone(), bandwidth: o.bandwidth, weight: move sw }
 }
-pub fn FittedDensity.score_samples(m: FittedDensity, points: arr.Array<f64>) -> Vec<f64> fails { Error } { kernel_density(m.x, points, m.bandwidth)? }
+pub fn FittedDensity.score_samples(m: FittedDensity, points: arr.Array<f64>) -> Vec<f64> fails { Error } { kernel_density(m.x, points, m.bandwidth, .Some(m.weight.clone()))? }
 
 /// `LocalOutlierFactor`: how much emptier each row's neighbourhood is than its neighbours'.
 @derive(Copy)

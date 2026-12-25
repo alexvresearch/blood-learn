@@ -92,23 +92,25 @@ pub fn MultiTaskLassoCV.fit(o: MultiTaskLassoCV, x: arr.Array<f64>, y: arr.Array
 /// `LogisticRegressionCV`: picks the inverse penalty `c` with the highest mean accuracy over
 /// stratified (or unshuffled) k-fold splits.
 pub struct LogisticRegressionCV { pub cs: Vec<f64> = [0.01, 0.1, 1.0, 10.0, 100.0], pub cv: u64 = 5, pub fit_intercept: bool = true }
-pub fn LogisticRegressionCV.fit(o: LogisticRegressionCV, x: arr.Array<f64>, y: [i64]) -> (Logistic, f64) needs { std.tasks.Tasks } fails { Error } {
+pub fn LogisticRegressionCV.fit(o: LogisticRegressionCV, x: arr.Array<f64>, y: [i64], sample_weight: Option<Vec<f64>> = .None) -> (Logistic, f64) needs { std.tasks.Tasks } fails { Error } {
     let (rows, _) = table(x)?
     same_len(rows, y.len())?
+    let _ = sample_weights(rows, sample_weight.clone())?
     let folds = StratifiedKFold { n_splits: o.cv }.split(y)?
     let best: Option<(f64, f64)> = .None
     for c in o.cs {
         need(c > 0.0, "cs")?
         let score: f64 = 0.0
         for f in folds {
-            let m = LogisticRegression { c, fit_intercept: o.fit_intercept }.fit(take_rows(x, f.train)?, take(y, f.train))?
+            let tw: Option<Vec<f64>> = if sample_weight is .Some(s) { .Some(take(s, f.train)) } else { .None }
+            let m = LogisticRegression { c, fit_intercept: o.fit_intercept }.fit(take_rows(x, f.train)?, take(y, f.train), tw)?
             score += accuracy_score(take(y, f.held), m.predict(take_rows(x, f.held)?)?)?
         }
         let better = if best is .Some(b) { score > b.0 } else { true }
         if better { best = .Some((score, c)) }
     }
     let .Some(b) = best else { fail Error.BadOption { name: "cs" } }
-    (LogisticRegression { c: b.1, fit_intercept: o.fit_intercept }.fit(x, y)?, b.1)
+    (LogisticRegression { c: b.1, fit_intercept: o.fit_intercept }.fit(x, y, sample_weight)?, b.1)
 }
 
 /// `LarsCV`: picks the number of nonzero coefficients minimizing k-fold mean squared error.

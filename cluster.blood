@@ -107,10 +107,11 @@ pub fn KMeansModel.transform(m: KMeansModel, x: arr.Array<f64>) -> arr.Array<f64
 /// neighbours. Label -1 is noise.
 @derive(Copy)
 pub struct DBSCAN { pub eps: f64 = 0.5, pub min_samples: u64 = 5, pub metric: Metric = .Euclidean }
-pub fn DBSCAN.fit_predict(o: DBSCAN, x: arr.Array<f64>) -> Vec<i64> fails { Error } {
+pub fn DBSCAN.fit_predict(o: DBSCAN, x: arr.Array<f64>, sample_weight: Option<Vec<f64>> = .None) -> Vec<i64> fails { Error } {
     need(o.eps > 0.0, "eps")?
     need(o.min_samples > 0, "min_samples")?
     let (rows, _) = table(x)?
+    let sw = sample_weights(rows, sample_weight)?
     let cols = x.shape()[1]
     let v = x.values()
     let near: Vec<Vec<u64>> = [[] for _ in 0..rows]
@@ -120,16 +121,22 @@ pub fn DBSCAN.fit_predict(o: DBSCAN, x: arr.Array<f64>) -> Vec<i64> fails { Erro
         let hit = if o.metric == .Euclidean { squared(a, b) <= o.eps * o.eps } else { distance(a, b, o.metric) <= o.eps }
         if hit { near[i].push(j); if i != j { near[j].push(i) } }
     } }
+    let core: Vec<bool> = []
+    for i in 0..rows {
+        let mass: f64 = 0.0
+        for j in near[i] { mass += sw[j] }
+        core.push(mass >= o.min_samples.to_f64())
+    }
     let out: Vec<i64> = [-1i64 for _ in 0..rows]
     let next: i64 = 0
     for i in 0..rows {
-        if out[i] != -1 || near[i].len() < o.min_samples { continue }
+        if out[i] != -1 || !core[i] { continue }
         let line: Vec<u64> = [i]
         while !line.is_empty() {
             let at = line.pop() ?? 0
             if out[at] != -1 { continue }
             out[at] = next
-            if near[at].len() >= o.min_samples { for j in near[at] { if out[j] == -1 { line.push(j) } } }
+            if core[at] { for j in near[at] { if out[j] == -1 { line.push(j) } } }
         }
         next += 1
     }

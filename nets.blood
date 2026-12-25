@@ -155,9 +155,11 @@ pub fn MlpRegressor.predict(m: MlpRegressor, x: arr.Array<f64>) -> Vec<f64> fail
 @derive(Copy)
 pub struct IsolationForest { pub n_estimators: u64 = 100, pub max_samples: u64 = 256, pub seed: u64 = 0 }
 pub struct IsolationModel { priv trees: Vec<Tree>, priv size: f64 }
-pub fn IsolationForest.fit(o: IsolationForest, x: arr.Array<f64>) -> IsolationModel fails { Error } {
+pub fn IsolationForest.fit(o: IsolationForest, x: arr.Array<f64>, sample_weight: Option<Vec<f64>> = .None) -> IsolationModel fails { Error } {
     let (rows, cols) = table(x)?
     need(o.n_estimators > 0, "n_estimators")?
+    let weighted = sample_weight is .Some(_)
+    let sw = sample_weights(rows, sample_weight)?
     let m = std.num.min(o.max_samples, rows)
     need(m > 1, "max_samples")?
     let r = std.rand.seeded(o.seed)
@@ -166,10 +168,23 @@ pub fn IsolationForest.fit(o: IsolationForest, x: arr.Array<f64>) -> IsolationMo
     let noise: Vec<f64> = [r.range_f64(-1.0, 1.0) for _ in 0..rows]
     let lim = Limits { depth: m.to_f64().log2().ceil().to_u64(), split: 2, leaf: 1, features: 1, gain: 0.0, random_cuts: true }
     let trees: Vec<Tree> = []
+    let mass: f64 = 0.0
+    for t in sw { mass += t }
     for _ in 0..o.n_estimators {
-        let line = [i for i in 0..rows]
-        r.shuffle(mut line)
-        line.truncate(m)
+        let line: Vec<u64> = []
+        if !weighted {
+            line = [i for i in 0..rows]
+            r.shuffle(mut line)
+            line.truncate(m)
+        } else {
+            for _ in 0..m {
+                let pick = r.range_f64(0.0, mass)
+                let seen: f64 = 0.0
+                let chosen = rows - 1
+                for i in 0..rows { seen += sw[i]; if seen >= pick { chosen = i; break } }
+                line.push(chosen)
+            }
+        }
         trees.push(grow(x.values(), cols, noise, ones, move line, 3, .None, lim, mut r))
     }
     IsolationModel { trees: move trees, size: usual_depth(m.to_f64()) }
