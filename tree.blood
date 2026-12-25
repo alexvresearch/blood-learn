@@ -232,36 +232,37 @@ pub struct RandomForestRegressor {
     pub n_estimators: u64 = 100, pub max_depth: u64 = 1000000, pub min_samples_split: u64 = 2, pub min_samples_leaf: u64 = 1,
     pub max_features: MaxFeatures = .All, pub bootstrap: bool = true, pub extra: bool = false, pub seed: u64 = 0,
 }
-priv fn plant(x: arr.Array<f64>, y: [f64], k: u64, how: Option<Criterion>, lim: Limits, n: u64, bootstrap: bool, seed: u64) -> Vec<Tree> fails { Error } {
+priv fn plant(x: arr.Array<f64>, y: [f64], k: u64, how: Option<Criterion>, lim: Limits, n: u64, bootstrap: bool, seed: u64, sw: [f64]) -> Vec<Tree> fails { Error } {
     need(n > 0, "n_estimators")?
     let (rows, cols) = table(x)?
-    let ones: Vec<f64> = [1.0 for _ in 0..rows]
     let r = std.rand.seeded(seed)
     let out: Vec<Tree> = []
     for _ in 0..n {
-        let w = ones.clone()
-        if bootstrap { w = [0.0 for _ in 0..rows]; for _ in 0..rows { w[r.below(rows)] += 1.0 } }
+        let w = sw.to_vec()
+        if bootstrap { w = [0.0 for _ in 0..rows]; for _ in 0..rows { let i = r.below(rows); w[i] += sw[i] } }
         out.push(grow(x.values(), cols, y, w, [i for i in 0..rows if w[i] > 0.0], k, how, lim, mut r))
     }
     move out
 }
-pub fn RandomForestClassifier.fit(o: RandomForestClassifier, x: arr.Array<f64>, y: [i64]) -> TreeClassifier fails { Error } {
+pub fn RandomForestClassifier.fit(o: RandomForestClassifier, x: arr.Array<f64>, y: [i64], sample_weight: Option<Vec<f64>> = .None) -> TreeClassifier fails { Error } {
     let (rows, cols) = table(x)?
     same_len(rows, y.len())?
+    let sw = sample_weights(rows, sample_weight)?
     let (classes, codes) = classes_of(y)
     let lim = limits(o.max_depth, o.min_samples_split, o.min_samples_leaf, 0.0, columns_for(o.max_features, cols))?
     lim.random_cuts = o.extra
-    let trees = plant(x, nums([c.to_f64() for c in codes]), classes.len(), .Some(o.criterion), lim, o.n_estimators, o.bootstrap && !o.extra, o.seed)?
+    let trees = plant(x, nums([c.to_f64() for c in codes]), classes.len(), .Some(o.criterion), lim, o.n_estimators, o.bootstrap && !o.extra, o.seed, sw)?
     TreeClassifier { classes: move classes, trees: move trees }
 }
-pub fn RandomForestRegressor.fit(o: RandomForestRegressor, x: arr.Array<f64>, y: [f64]) -> TreeRegressor fails { Error } {
+pub fn RandomForestRegressor.fit(o: RandomForestRegressor, x: arr.Array<f64>, y: [f64], sample_weight: Option<Vec<f64>> = .None) -> TreeRegressor fails { Error } {
     let (rows, cols) = table(x)?
     same_len(rows, y.len())?
     all_finite(y)?
+    let sw = sample_weights(rows, sample_weight)?
     let shift = mean_of(y)
     let lim = limits(o.max_depth, o.min_samples_split, o.min_samples_leaf, 0.0, columns_for(o.max_features, cols))?
     lim.random_cuts = o.extra
-    TreeRegressor { trees: plant(x, nums([t - shift for t in y]), 3, .None, lim, o.n_estimators, o.bootstrap && !o.extra, o.seed)?, shift }
+    TreeRegressor { trees: plant(x, nums([t - shift for t in y]), 3, .None, lim, o.n_estimators, o.bootstrap && !o.extra, o.seed, sw)?, shift }
 }
 
 /// Small trees added one after another, each fitted to what is still wrong.

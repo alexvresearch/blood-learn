@@ -629,18 +629,63 @@ test "sgd, histogram boosting, tsne, hdbscan and pipelines match recorded answer
         ColumnSplit { columns: [2], transform: .MinMax(MinMaxScaler {}) },
     ] }.fit(xa)?
     assert close_all(ct.transform(xa)?.values()[0..6].to_vec(), [0.5774856117737582, 0.6289542798253651, 0.7215943664241544, 0.7551979186301332, 0.9239948397579459, 0.8120993202737129], 1e-9)
-    let kn = KNeighborsClassifier { n_neighbors: 5 }.fit(xa, ya)?
-    assert accuracy_score(ya, kn.predict(xa)?)? == 0.9625
-    let near = nearest_neighbors(xa, 5)?
-    let (dist, which) = near.kneighbors(xa)?
-    for i in 0u64..80 {
-        let want = brute_near(xa, xa.values()[i * 3..i * 3 + 3], 5)
-        assert which[i * 5..i * 5 + 5] == want
-        assert which[i * 5] == i
-        assert dist.values()[i * 5] == 0.0
+    provide { std.tasks.PoolTasks } {
+        let kn = KNeighborsClassifier { n_neighbors: 5 }.fit(xa, ya)?
+        assert accuracy_score(ya, kn.predict(xa)?)? == 0.9625
+        let near = nearest_neighbors(xa, 5)?
+        let (dist, which) = near.kneighbors(xa)?
+        for i in 0u64..80 {
+            let want = brute_near(xa, xa.values()[i * 3..i * 3 + 3], 5)
+            assert which[i * 5..i * 5 + 5] == want
+            assert which[i * 5] == i
+            assert dist.values()[i * 5] == 0.0
+        }
+        let query = grid([0.1, -0.2, 0.3], 1, 3)?
+        let (qd, qi) = near.kneighbors(query)?
+        assert qi == brute_near(xa, [0.1, -0.2, 0.3], 5)
+        assert close_all(qd.values().to_vec(), [0.24039715474188456, 0.454887812214206, 0.49774093421061155, 0.6592923731128263, 0.6944988976253371], 1e-9)
     }
-    let query = grid([0.1, -0.2, 0.3], 1, 3)?
-    let (qd, qi) = near.kneighbors(query)?
-    assert qi == brute_near(xa, [0.1, -0.2, 0.3], 5)
-    assert close_all(qd.values().to_vec(), [0.24039715474188456, 0.454887812214206, 0.49774093421061155, 0.6592923731128263, 0.6944988976253371], 1e-9)
+}
+
+test "sparse tables, sample weights and leaf-limited histogram growth" {
+    let x = grid([
+        0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 8.0, 8.0,
+    ], 5, 2)?
+    let yr: [f64] = [0.0, 1.0, 1.0, 2.0, 0.0]
+    let yc: [i64] = [0, 0, 1, 1, 0]
+    let w: Vec<f64> = [1.0, 1.0, 1.0, 1.0, 0.0]
+    let ridge = Ridge { alpha: 0.5 }.fit(x, yr, .Some(w.clone()))?
+    let plain = Ridge { alpha: 0.5 }.fit(take_rows(x, [0, 1, 2, 3])?, yr[0..4])?
+    assert close_all(ridge.coef, plain.coef, 1e-9)
+    assert close(ridge.intercept, plain.intercept, 1e-9)
+    assert close_all(ridge.coef, [0.6666666666666666, 0.6666666666666666], 1e-9)
+    let logit = LogisticRegression { c: 1.0 }.fit(x, yc, .Some(w.clone()))?
+    let logit4 = LogisticRegression { c: 1.0 }.fit(take_rows(x, [0, 1, 2, 3])?, yc[0..4])?
+    assert close_all(logit.predict_proba(x)?.values().to_vec(), logit4.predict_proba(x)?.values().to_vec(), 1e-6)
+    let sparse = dense_to_csr(x)?
+    assert sparse.to_dense()?.values() == x.values()
+    let fitted = LogisticRegression { c: 1.0 }.fit_csr(sparse, yc)?
+    assert same_labels(fitted.predict_csr(sparse)?, LogisticRegression { c: 1.0 }.fit(x, yc)?.predict(x)?)
+    assert try { let _ = csr_matrix(1, 2, [0, 1], [2], [1.0])?; false } catch { e => bad(e, "indices") }
+    assert try { let _ = Ridge {}.fit(x, yr, .Some([1.0, 1.0, -1.0, 1.0, 1.0]))?; false } catch { e => bad(e, "sample_weight") }
+    let wide_v: Vec<f64> = []
+    for i in 0u64..12 { for j in 0u64..20 { wide_v.push((i + j).to_f64() * 0.1 + if i >= 6 { 3.0 } else { 0.0 }) } }
+    let wide = arr.from_vec<f64>(wide_v, [12, 20])?
+    let labels: Vec<i64> = [if i >= 6 { 1 } else { 0 } for i in 0u64..12]
+    provide { std.tasks.PoolTasks } {
+        let near = nearest_neighbors(wide, 3)?
+        let (_, which) = near.kneighbors(wide)?
+        for i in 0u64..12 { assert which[i * 3..i * 3 + 3] == brute_near(wide, wide.values()[i * 20..i * 20 + 20], 3) }
+        let kn = KNeighborsClassifier { n_neighbors: 3 }.fit(wide, labels)?
+        assert accuracy_score(labels, kn.predict(wide)?)? == 1.0
+    }
+    let yr_wide: Vec<f64> = [wide.values()[i * 20] + 0.4 * wide.values()[i * 20 + 1] for i in 0u64..12]
+    let shallow = HistGradientBoostingRegressor { max_iter: 12, max_depth: 3, max_leaf_nodes: 2, min_samples_leaf: 1 }.fit(wide, yr_wide)?
+    let fuller = HistGradientBoostingRegressor { max_iter: 12, max_depth: 3, max_leaf_nodes: 8, min_samples_leaf: 1 }.fit(wide, yr_wide)?
+    assert r2_score(yr_wide, fuller.predict(wide)?)? > r2_score(yr_wide, shallow.predict(wide)?)?
+    let heavy: Vec<f64> = [if i >= 6 { 4.0 } else { 1.0 } for i in 0u64..12]
+    let boosted = HistGradientBoostingRegressor { max_iter: 10, max_depth: 2, max_leaf_nodes: 4, min_samples_leaf: 1 }.fit(wide, yr_wide, .Some(heavy))?
+    assert r2_score(yr_wide, boosted.predict(wide)?)? > 0.8
+    let nb = GaussianNB {}.fit(x, yc, .Some(w))?
+    assert same_labels(nb.predict(take_rows(x, [0, 1, 2, 3])?)?, [0, 0, 1, 1])
 }

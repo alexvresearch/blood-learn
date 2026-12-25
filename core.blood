@@ -147,6 +147,16 @@ priv fn table_like(x: arr.Array<f64>, want: u64) -> (u64, u64) fails { Error } {
 }
 priv fn same_len(want: u64, got: u64) fails { Error } { if want != got { fail Error.BadLength { expected: want, actual: got } } }
 priv fn need(ok: bool, name: str) fails { Error } { if !ok { fail Error.BadOption { name: name.clone() } } }
+/// One weight per row. Missing weights are 1. Negative weights and an all-zero list are refused.
+priv fn sample_weights(rows: u64, sample_weight: Option<Vec<f64>>) -> Vec<f64> fails { Error } {
+    let .Some(s) = sample_weight else { return [1.0 for _ in 0..rows] }
+    same_len(rows, s.len())?
+    all_finite(s)?
+    let total: f64 = 0.0
+    for t in s { need(t >= 0.0, "sample_weight")?; total += t }
+    need(total > 0.0, "sample_weight")?
+    s.clone()
+}
 
 priv fn grid(move v: Vec<f64>, rows: u64, cols: u64) -> arr.Array<f64> fails { Error } {
     try { arr.from_vec<f64>(move v, [rows, cols])? } catch { _ => fail Error.BadShape }

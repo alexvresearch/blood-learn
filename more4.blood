@@ -40,7 +40,7 @@ priv fn bin_matrix(plan: BinPlan, v: [f64], rows: u64, cols: u64) -> Vec<u64> {
 }
 
 @derive(Copy)
-priv struct HistNode { feat: u64, cut_bin: u64, left: u64, right: u64, value: f64 }
+priv struct HistNode { feat: u64, cut_bin: u64, left: u64, right: u64, value: f64, depth: u64 }
 priv struct HistTree { nodes: Vec<HistNode> }
 priv fn hist_leaf(t: HistTree, row_bins: [u64]) -> f64 {
     let cur: u64 = 0
@@ -50,18 +50,13 @@ priv fn hist_leaf(t: HistTree, row_bins: [u64]) -> f64 {
     }
     t.nodes[cur].value
 }
-priv fn grow_hist(
-    bins: [u64], cols: u64, grad: [f64], hess: [f64], max_bins: u64,
-    idxs: [u64], depth: u64, max_depth: u64, min_leaf: u64, l2: f64,
-    mut nodes: Vec<HistNode>,
-) -> u64 {
+priv struct HistSplit { gain: f64, feat: u64, bin: u64 }
+/// Best histogram split of one leaf, or no split when every cut is too small or loses value.
+priv fn hist_split(bins: [u64], cols: u64, grad: [f64], hess: [f64], max_bins: u64, idxs: [u64], min_leaf: u64, l2: f64) -> Option<HistSplit> {
+    if idxs.len() < 2 * min_leaf { return .None }
     let g_sum: f64 = 0.0
     let h_sum: f64 = 0.0
     for i in idxs { g_sum += grad[i]; h_sum += hess[i] }
-    let leaf_val = -g_sum / (h_sum + l2)
-    let id = nodes.len()
-    nodes.push(HistNode { feat: 0, cut_bin: 0, left: NOWHERE, right: NOWHERE, value: leaf_val })
-    if depth >= max_depth || idxs.len() < 2 * min_leaf { return id }
     let base_gain = (g_sum * g_sum) / (h_sum + l2)
     let best_gain: f64 = 0.0
     let best_f = NOWHERE
@@ -90,14 +85,59 @@ priv fn grow_hist(
             if gain > best_gain { best_gain = gain; best_f = j; best_b = b }
         }
     }
-    if best_f == NOWHERE { return id }
-    let l_idx: Vec<u64> = [i for i in idxs if bins[i * cols + best_f] <= best_b]
-    let r_idx: Vec<u64> = [i for i in idxs if bins[i * cols + best_f] > best_b]
-    if l_idx.is_empty() || r_idx.is_empty() { return id }
-    let l_id = grow_hist(bins, cols, grad, hess, max_bins, l_idx, depth + 1, max_depth, min_leaf, l2, mut nodes)
-    let r_id = grow_hist(bins, cols, grad, hess, max_bins, r_idx, depth + 1, max_depth, min_leaf, l2, mut nodes)
-    nodes[id] = HistNode { feat: best_f, cut_bin: best_b, left: l_id, right: r_id, value: leaf_val }
-    id
+    if best_f == NOWHERE { return .None }
+    .Some(HistSplit { gain: best_gain, feat: best_f, bin: best_b })
+}
+priv fn hist_value(grad: [f64], hess: [f64], idxs: [u64], l2: f64) -> f64 {
+    let g_sum: f64 = 0.0
+    let h_sum: f64 = 0.0
+    for i in idxs { g_sum += grad[i]; h_sum += hess[i] }
+    -g_sum / (h_sum + l2)
+}
+/// Grow leaf by leaf: each step splits the leaf with the largest gain, until `max_leaf_nodes`
+/// or `max_depth` stops it. With a depth cap and a leaf cap that cannot bind, this splits every
+/// node a depth-wise tree would split.
+priv fn grow_hist(
+    bins: [u64], cols: u64, grad: [f64], hess: [f64], max_bins: u64,
+    idxs: [u64], max_depth: u64, max_leaf_nodes: u64, min_leaf: u64, l2: f64,
+    mut nodes: Vec<HistNode>,
+) -> u64 {
+    nodes.push(HistNode { feat: 0, cut_bin: 0, left: NOWHERE, right: NOWHERE, value: hist_value(grad, hess, idxs, l2), depth: 0 })
+    let bags: Vec<Vec<u64>> = [idxs.to_vec()]
+    let open: Vec<u64> = [0]
+    while open.len() < max_leaf_nodes && !open.is_empty() {
+        let pick = open.len()
+        let best = -1.0
+        let chosen: Option<HistSplit> = .None
+        for p in 0..open.len() {
+            let id = open[p]
+            if nodes[id].depth >= max_depth { continue }
+            if hist_split(bins, cols, grad, hess, max_bins, bags[p], min_leaf, l2) is .Some(s) {
+                if s.gain > best { best = s.gain; pick = p; chosen = .Some(s) }
+            }
+        }
+        let .Some(split) = chosen else { break }
+        let id = open[pick]
+        let held = bags[pick].clone()
+        let l_idx: Vec<u64> = [i for i in held if bins[i * cols + split.feat] <= split.bin]
+        let r_idx: Vec<u64> = [i for i in held if bins[i * cols + split.feat] > split.bin]
+        if l_idx.is_empty() || r_idx.is_empty() { open[pick] = open[open.len() - 1]; open.truncate(open.len() - 1); bags[pick] = bags[bags.len() - 1].clone(); bags.truncate(bags.len() - 1); continue }
+        let depth = nodes[id].depth + 1
+        let l_id = nodes.len()
+        nodes.push(HistNode { feat: 0, cut_bin: 0, left: NOWHERE, right: NOWHERE, value: hist_value(grad, hess, l_idx, l2), depth })
+        let r_id = nodes.len()
+        nodes.push(HistNode { feat: 0, cut_bin: 0, left: NOWHERE, right: NOWHERE, value: hist_value(grad, hess, r_idx, l2), depth })
+        nodes[id] = HistNode { feat: split.feat, cut_bin: split.bin, left: l_id, right: r_id, value: nodes[id].value, depth: nodes[id].depth }
+        open[pick] = open[open.len() - 1]
+        open.truncate(open.len() - 1)
+        bags[pick] = bags[bags.len() - 1].clone()
+        bags.truncate(bags.len() - 1)
+        open.push(l_id)
+        bags.push(move l_idx)
+        open.push(r_id)
+        bags.push(move r_idx)
+    }
+    0
 }
 
 /// `HistGradientBoostingRegressor`: binned histogram gradient boosting with L2 leaf regularization.
@@ -105,28 +145,34 @@ priv fn grow_hist(
 pub struct HistGradientBoostingRegressor {
     pub learning_rate: f64 = 0.1,
     pub max_iter: u64 = 100,
-    pub max_depth: u64 = 6,
+    pub max_depth: u64 = 1000000,
+    pub max_leaf_nodes: u64 = 31,
     pub min_samples_leaf: u64 = 20,
     pub max_bins: u64 = 255,
     pub l2_regularization: f64 = 0.0,
 }
 pub struct HistBoostedRegressor { priv plan: BinPlan, priv base: f64, priv trees: Vec<HistTree>, priv lr: f64 }
-pub fn HistGradientBoostingRegressor.fit(o: HistGradientBoostingRegressor, x: arr.Array<f64>, y: [f64]) -> HistBoostedRegressor fails { Error } {
+pub fn HistGradientBoostingRegressor.fit(o: HistGradientBoostingRegressor, x: arr.Array<f64>, y: [f64], sample_weight: Option<Vec<f64>> = .None) -> HistBoostedRegressor fails { Error } {
     let (rows, cols) = table(x)?
     same_len(rows, y.len())?
     all_finite(y)?
     need(o.max_bins >= 2, "max_bins")?
+    need(o.max_leaf_nodes >= 2, "max_leaf_nodes")?
+    let sw = sample_weights(rows, sample_weight)?
     let plan = fit_bins(x.values(), rows, cols, o.max_bins)
     let bins = bin_matrix(plan, x.values(), rows, cols)
-    let base = mean_of(y)
+    let mass: f64 = 0.0
+    let wy: f64 = 0.0
+    for i in 0..rows { mass += sw[i]; wy += sw[i] * y[i] }
+    let base = wy / mass
     let pred: Vec<f64> = [base for _ in 0..rows]
-    let hess: Vec<f64> = [1.0 for _ in 0..rows]
     let all_idx: Vec<u64> = [i for i in 0..rows]
     let trees: Vec<HistTree> = []
     for _ in 0..o.max_iter {
-        let grad: Vec<f64> = [pred[i] - y[i] for i in 0..rows]
+        let grad: Vec<f64> = [sw[i] * (pred[i] - y[i]) for i in 0..rows]
+        let hess: Vec<f64> = [sw[i] for i in 0..rows]
         let nodes: Vec<HistNode> = []
-        let _ = grow_hist(bins, cols, grad, hess, o.max_bins, all_idx, 0, o.max_depth, o.min_samples_leaf, o.l2_regularization, mut nodes)
+        let _ = grow_hist(bins, cols, grad, hess, o.max_bins, all_idx, o.max_depth, o.max_leaf_nodes, o.min_samples_leaf, o.l2_regularization, mut nodes)
         let t = HistTree { nodes: move nodes }
         for i in 0..rows { pred[i] += o.learning_rate * hist_leaf(t, bins[i * cols..i * cols + cols]) }
         trees.push(move t)
@@ -147,22 +193,27 @@ pub fn HistBoostedRegressor.predict(m: HistBoostedRegressor, x: arr.Array<f64>) 
 pub struct HistGradientBoostingClassifier {
     pub learning_rate: f64 = 0.1,
     pub max_iter: u64 = 100,
-    pub max_depth: u64 = 6,
+    pub max_depth: u64 = 1000000,
+    pub max_leaf_nodes: u64 = 31,
     pub min_samples_leaf: u64 = 20,
     pub max_bins: u64 = 255,
     pub l2_regularization: f64 = 0.0,
 }
 pub struct HistBoostedClassifier { pub classes: Vec<i64>, priv plan: BinPlan, priv base: Vec<f64>, priv trees: Vec<HistTree>, priv lr: f64 }
-pub fn HistGradientBoostingClassifier.fit(o: HistGradientBoostingClassifier, x: arr.Array<f64>, y: [i64]) -> HistBoostedClassifier fails { Error } {
+pub fn HistGradientBoostingClassifier.fit(o: HistGradientBoostingClassifier, x: arr.Array<f64>, y: [i64], sample_weight: Option<Vec<f64>> = .None) -> HistBoostedClassifier fails { Error } {
     let (rows, cols) = table(x)?
     let (classes, codes) = two_or_more(y, rows)?
     need(o.max_bins >= 2, "max_bins")?
+    need(o.max_leaf_nodes >= 2, "max_leaf_nodes")?
+    let sw = sample_weights(rows, sample_weight)?
     let plan = fit_bins(x.values(), rows, cols, o.max_bins)
     let bins = bin_matrix(plan, x.values(), rows, cols)
     let k = classes.len()
     let n_out = if k == 2 { 1u64 } else { k }
     let share: Vec<f64> = [0.0 for _ in 0..k]
-    for c in codes { share[c] += 1.0 / rows.to_f64() }
+    let mass: f64 = 0.0
+    for i in 0..rows { share[codes[i]] += sw[i]; mass += sw[i] }
+    for c in 0..k { share[c] = share[c] / mass }
     let base: Vec<f64> = if n_out == 1 { [(std.f64.max(share[1], 1e-6) / std.f64.max(share[0], 1e-6)).ln()] } else { [std.f64.max(p, 1e-6).ln() for p in share] }
     let z: Vec<f64> = [base[i % n_out] for i in 0..rows * n_out]
     let all_idx: Vec<u64> = [i for i in 0..rows]
@@ -172,10 +223,10 @@ pub fn HistGradientBoostingClassifier.fit(o: HistGradientBoostingClassifier, x: 
         if n_out == 1 { p = [sigmoid(v) for v in z] } else { soften(mut p, n_out) }
         for c in 0..n_out {
             let target = if n_out == 1 { 1u64 } else { c }
-            let grad: Vec<f64> = [p[i * n_out + c] - (if codes[i] == target { 1.0 } else { 0.0 }) for i in 0..rows]
-            let hess: Vec<f64> = [std.f64.max(p[i * n_out + c] * (1.0 - p[i * n_out + c]), 1e-6) for i in 0..rows]
+            let grad: Vec<f64> = [sw[i] * (p[i * n_out + c] - (if codes[i] == target { 1.0 } else { 0.0 })) for i in 0..rows]
+            let hess: Vec<f64> = [sw[i] * std.f64.max(p[i * n_out + c] * (1.0 - p[i * n_out + c]), 1e-6) for i in 0..rows]
             let nodes: Vec<HistNode> = []
-            let _ = grow_hist(bins, cols, grad, hess, o.max_bins, all_idx, 0, o.max_depth, o.min_samples_leaf, o.l2_regularization, mut nodes)
+            let _ = grow_hist(bins, cols, grad, hess, o.max_bins, all_idx, o.max_depth, o.max_leaf_nodes, o.min_samples_leaf, o.l2_regularization, mut nodes)
             let t = HistTree { nodes: move nodes }
             for i in 0..rows { z[i * n_out + c] += o.learning_rate * hist_leaf(t, bins[i * cols..i * cols + cols]) }
             trees.push(move t)

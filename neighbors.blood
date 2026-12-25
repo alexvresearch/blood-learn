@@ -22,6 +22,34 @@ pub fn pairwise_distances(a: arr.Array<f64>, b: arr.Array<f64>, metric: Metric =
 }
 /// True when `(d, r)` is strictly nearer than `(e, s)`: smaller distance, then earlier row.
 priv fn nearer(d: f64, r: u64, e: f64, s: u64) -> bool { d < e || (d == e && r < s) }
+/// Squared Euclidean distance. Four columns at a time, using SIMD when the row is long enough.
+priv fn squared_fast(a: [f64], b: [f64]) -> f64 {
+    let n = a.len()
+    let b = b[0..n]
+    if n < 8 { return squared(a, b) }
+    let acc = std.simd.f64x4.splat(0.0)
+    let j: u64 = 0
+    while j + 4 <= n {
+        let d = std.simd.f64x4.sub(std.simd.f64x4.load_slice(a, j), std.simd.f64x4.load_slice(b, j))
+        acc = std.simd.f64x4.fma(d, d, acc)
+        j += 4
+    }
+    let s = std.simd.f64x4.reduce_add(acc)
+    while j < n { let d = a[j] - b[j]; s += d * d; j += 1 }
+    s
+}
+/// Put `(d, r)` into a nearest-first list of at most `k` entries.
+priv fn offer_near(mut near: Vec<(f64, u64)>, k: u64, d: f64, r: u64) {
+    if near.len() == k {
+        let far = near[k - 1]
+        if !nearer(d, r, far.0, far.1) { return }
+        near.truncate(k - 1)
+    }
+    let at = near.len()
+    near.push((d, r))
+    while at > 0 && nearer(d, r, near[at - 1].0, near[at - 1].1) { near[at] = near[at - 1]; at -= 1 }
+    near[at] = (d, r)
+}
 /// The `k` closest rows of `t`, nearest first, as (distance, row). Earlier rows win ties.
 /// Euclidean distances are left squared.
 priv fn closest(t: [f64], cols: u64, q: [f64], k: u64, metric: Metric, skip: u64 = u64.MAX) -> Vec<(f64, u64)> {
@@ -29,20 +57,82 @@ priv fn closest(t: [f64], cols: u64, q: [f64], k: u64, metric: Metric, skip: u64
     for r in 0..t.len() / cols {
         if r == skip { continue }
         let row = t[r * cols..r * cols + cols]
-        let d = if metric == .Euclidean { squared(q, row) } else { distance(q, row, metric) }
-        if near.len() == k {
-            let far = near[k - 1]
-            if !nearer(d, r, far.0, far.1) { continue }
-            near.truncate(k - 1)
-        }
-        let at = near.len()
-        near.push((d, r))
-        while at > 0 && nearer(d, r, near[at - 1].0, near[at - 1].1) { near[at] = near[at - 1]; at -= 1 }
-        near[at] = (d, r)
+        let d = if metric == .Euclidean { squared_fast(q, row) } else { distance(q, row, metric) }
+        offer_near(mut near, k, d, r)
     }
     move near
 }
-
+/// Squared distance between two rows, four columns at a time.
+priv fn squared_at(a: [f64], ao: u64, b: [f64], bo: u64, n: u64) -> f64 {
+    let acc = std.simd.f64x4.splat(0.0)
+    let j: u64 = 0
+    while j + 4 <= n {
+        let d = std.simd.f64x4.sub(std.simd.f64x4.load_slice(a, ao + j), std.simd.f64x4.load_slice(b, bo + j))
+        acc = std.simd.f64x4.fma(d, d, acc)
+        j += 4
+    }
+    let s = std.simd.f64x4.reduce_add(acc)
+    while j < n { let d = a[ao + j] - b[bo + j]; s += d * d; j += 1 }
+    s
+}
+/// Insert into the nearest-first slots that start at `base`.
+priv fn offer_at(mut dist: [f64], mut which: [u64], base: u64, filled: u64, k: u64, d: f64, r: u64) -> u64 {
+    if filled == k && !nearer(d, r, dist[base + k - 1], which[base + k - 1]) { return filled }
+    let n = if filled < k { filled + 1 } else { k }
+    let at = n - 1
+    while at > 0 && nearer(d, r, dist[base + at - 1], which[base + at - 1]) {
+        dist[base + at] = dist[base + at - 1]
+        which[base + at] = which[base + at - 1]
+        at -= 1
+    }
+    dist[base + at] = d
+    which[base + at] = r
+    n
+}
+/// Euclidean neighbours for every query row. A tile of queries reuses each training row.
+priv fn closest_many(t: [f64], cols: u64, q: [f64], qrows: u64, k: u64) -> Vec<Vec<(f64, u64)>> {
+    let dist: Vec<f64> = [std.f64.INFINITY for _ in 0..qrows * k]
+    let which: Vec<u64> = [0u64 for _ in 0..qrows * k]
+    let filled: Vec<u64> = [0u64 for _ in 0..qrows]
+    let rows = t.len() / cols
+    let tile: u64 = 16
+    let i0: u64 = 0
+    while i0 < qrows {
+        let i1 = if i0 + tile < qrows { i0 + tile } else { qrows }
+        for r in 0..rows {
+            let bo = r * cols
+            for i in i0..i1 {
+                let d = squared_at(q, i * cols, t, bo, cols)
+                filled[i] = offer_at(mut dist, mut which, i * k, filled[i], k, d, r)
+            }
+        }
+        i0 = i1
+    }
+    let bags: Vec<Vec<(f64, u64)>> = []
+    for i in 0..qrows {
+        let bag: Vec<(f64, u64)> = []
+        for j in 0..filled[i] { bag.push((dist[i * k + j], which[i * k + j])) }
+        bags.push(move bag)
+    }
+    move bags
+}
+/// Same Euclidean scan, one tile of queries per worker.
+priv fn closest_many_par(t: [f64], cols: u64, q: [f64], qrows: u64, k: u64) -> Vec<Vec<(f64, u64)>> needs { std.tasks.Tasks } {
+    let tile: u64 = 32
+    let starts: Vec<u64> = []
+    let i0: u64 = 0
+    while i0 < qrows { starts.push(i0); i0 += tile }
+    let parts = std.tasks.par_map(starts, { s =>
+        let n = if s + tile < qrows { tile } else { qrows - s }
+        closest_many(t, cols, q[s * cols..(s + n) * cols], n, k)
+    })
+    let bags: Vec<Vec<(f64, u64)>> = []
+    for p in 0..parts.len() {
+        let part = parts[p].clone()
+        for b in 0..part.len() { bags.push(part[b].clone()) }
+    }
+    move bags
+}
 /// Axis-aligned tree over training rows, used for Euclidean neighbour queries.
 priv struct KdTree { priv nodes: Vec<KdNode>, priv order: Vec<u64>, priv cols: u64 }
 @derive(Copy)
@@ -158,13 +248,23 @@ priv fn Neighbors.near(m: Neighbors, q: [f64], skip: u64 = u64.MAX) -> Vec<(f64,
     if m.tree is .Some(t) && skip == u64.MAX { return kd_closest(t, m.x.values(), q, m.k, skip) }
     closest(m.x.values(), m.x.shape()[1], q, m.k, m.metric, skip)
 }
+/// Neighbours of every query row. A wide Euclidean table is scanned once for the whole batch.
+priv fn Neighbors.near_all(m: Neighbors, x: arr.Array<f64>) -> Vec<Vec<(f64, u64)>> needs { std.tasks.Tasks } fails { Error } {
+    let (rows, cols) = table_like(x, m.x.shape()[1])?
+    if m.tree is .None && m.metric == .Euclidean && rows > 1 {
+        return closest_many_par(m.x.values(), cols, x.values(), rows, m.k)
+    }
+    let out: Vec<Vec<(f64, u64)>> = []
+    for i in 0..rows { out.push(m.near(x.values()[i * cols..i * cols + cols])) }
+    move out
+}
 pub fn nearest_neighbors(x: arr.Array<f64>, n_neighbors: u64 = 5, metric: Metric = .Euclidean) -> Neighbors fails { Error } { neighbors(x, n_neighbors, metric, .Uniform)? }
 /// Distances to and numbers of the closest training rows, nearest first.
-pub fn Neighbors.kneighbors(m: Neighbors, x: arr.Array<f64>) -> (arr.Array<f64>, Vec<u64>) fails { Error } {
-    let (rows, cols) = table_like(x, m.x.shape()[1])?
+pub fn Neighbors.kneighbors(m: Neighbors, x: arr.Array<f64>) -> (arr.Array<f64>, Vec<u64>) needs { std.tasks.Tasks } fails { Error } {
+    let (rows, _) = table_like(x, m.x.shape()[1])?
     let far: Vec<f64> = []
     let which: Vec<u64> = []
-    for i in 0..rows { for p in m.near(x.values()[i * cols..i * cols + cols]) { far.push(if m.metric == .Euclidean { p.0.sqrt() } else { p.0 }); which.push(p.1) } }
+    for bag in m.near_all(x)? { for p in bag { far.push(if m.metric == .Euclidean { p.0.sqrt() } else { p.0 }); which.push(p.1) } }
     (grid(move far, rows, m.k)?, move which)
 }
 @derive(Copy)
@@ -185,12 +285,11 @@ pub fn KNeighborsRegressor.fit(o: KNeighborsRegressor, x: arr.Array<f64>, y: [f6
     all_finite(y)?
     KnnRegressor { near: move near, y: y.to_vec() }
 }
-pub fn KnnClassifier.predict_proba(m: KnnClassifier, x: arr.Array<f64>) -> arr.Array<f64> fails { Error } {
-    let (rows, cols) = table_like(x, m.near.x.shape()[1])?
+pub fn KnnClassifier.predict_proba(m: KnnClassifier, x: arr.Array<f64>) -> arr.Array<f64> needs { std.tasks.Tasks } fails { Error } {
+    let (rows, _) = table_like(x, m.near.x.shape()[1])?
     let k = m.classes.len()
     let out: Vec<f64> = []
-    for i in 0..rows {
-        let near = m.near.near(x.values()[i * cols..i * cols + cols])
+    for near in m.near.near_all(x)? {
         let votes: Vec<f64> = [0.0 for _ in 0..k]
         for p in near { votes[m.codes[p.1]] += pull_of(p.0, near, m.near.weights, m.near.metric) }
         for v in even(move votes) { out.push(v) }
@@ -198,12 +297,11 @@ pub fn KnnClassifier.predict_proba(m: KnnClassifier, x: arr.Array<f64>) -> arr.A
     grid(move out, rows, k)?
 }
 /// The label with the most votes; the smaller label wins ties.
-pub fn KnnClassifier.predict(m: KnnClassifier, x: arr.Array<f64>) -> Vec<i64> fails { Error } { pick(m.classes, m.predict_proba(x)?) }
-pub fn KnnRegressor.predict(m: KnnRegressor, x: arr.Array<f64>) -> Vec<f64> fails { Error } {
-    let (rows, cols) = table_like(x, m.near.x.shape()[1])?
+pub fn KnnClassifier.predict(m: KnnClassifier, x: arr.Array<f64>) -> Vec<i64> needs { std.tasks.Tasks } fails { Error } { pick(m.classes, m.predict_proba(x)?) }
+pub fn KnnRegressor.predict(m: KnnRegressor, x: arr.Array<f64>) -> Vec<f64> needs { std.tasks.Tasks } fails { Error } {
+    let _ = table_like(x, m.near.x.shape()[1])?
     let out: Vec<f64> = []
-    for i in 0..rows {
-        let near = m.near.near(x.values()[i * cols..i * cols + cols])
+    for near in m.near.near_all(x)? {
         let s: f64 = 0.0
         let n: f64 = 0.0
         for p in near { let w = pull_of(p.0, near, m.near.weights, m.near.metric); s += w * m.y[p.1]; n += w }
@@ -301,19 +399,33 @@ priv fn shares(codes: [u64], k: u64) -> Vec<f64> { let s: Vec<f64> = [0.0 for _ 
 /// Treats each column as an independent bell curve per class.
 @derive(Copy)
 pub struct GaussianNB { pub var_smoothing: f64 = 1e-9 }
-pub fn GaussianNB.fit(o: GaussianNB, x: arr.Array<f64>, y: [i64]) -> ScoreClassifier fails { Error } {
+pub fn GaussianNB.fit(o: GaussianNB, x: arr.Array<f64>, y: [i64], sample_weight: Option<Vec<f64>> = .None) -> ScoreClassifier fails { Error } {
     let (rows, n) = table(x)?
     let (classes, codes) = two_or_more(y, rows)?
+    let weighted = sample_weight is .Some(_)
+    let sw = sample_weights(rows, sample_weight)?
     let k = classes.len()
     let v = x.values()
-    let (mean, size) = centres(v, n, codes, k)
+    let mean: Vec<f64> = [0.0 for _ in 0..k * n]
+    let size: Vec<f64> = [0.0 for _ in 0..k]
+    if !weighted {
+        let (m0, s0) = centres(v, n, codes, k)
+        mean = m0
+        size = s0
+    } else {
+        for i in 0..rows { size[codes[i]] += sw[i]; for j in 0..n { mean[codes[i] * n + j] += sw[i] * v[i * n + j] } }
+        for c in 0..k { if size[c] > 0.0 { for j in 0..n { mean[c * n + j] = mean[c * n + j] / size[c] } } }
+    }
     let var: Vec<f64> = [0.0 for _ in 0..k * n]
-    for i in 0..rows { for j in 0..n { let at = codes[i] * n + j; let d = v[i * n + j] - mean[at]; var[at] += d * d / size[codes[i]] } }
+    for i in 0..rows { for j in 0..n { let at = codes[i] * n + j; let d = v[i * n + j] - mean[at]; var[at] += (if weighted { sw[i] } else { 1.0 }) * d * d / size[codes[i]] } }
     let all = column_means(v, rows, n)
     let widest: f64 = 0.0
     for j in 0..n { let s: f64 = 0.0; for i in 0..rows { let d = v[i * n + j] - all[j]; s += d * d }; widest = std.f64.max(widest, s / rows.to_f64()) }
     for i in 0..var.len() { var[i] += o.var_smoothing * widest }
-    let start: Vec<f64> = [p.ln() for p in shares(codes, k)]
+    let mass: f64 = 0.0
+    for t in size { mass += t }
+    let start: Vec<f64> = [size[c] / mass for c in 0..k]
+    start = [p.ln() for p in start]
     for i in 0..var.len() { start[i / n] -= 0.5 * (2.0 * std.f64.PI * var[i]).ln(); var[i] = 0.5 / var[i] }
     ScoreClassifier { classes: move classes, kind: .Gauss { mean: move mean, var: move var, start: move start }, cols: n }
 }
@@ -327,14 +439,23 @@ priv fn class_sums(x: arr.Array<f64>, codes: [u64], k: u64) -> Vec<f64> fails { 
 /// For counts, such as words in a text.
 @derive(Copy)
 pub struct MultinomialNB { pub alpha: f64 = 1.0 }
-pub fn MultinomialNB.fit(o: MultinomialNB, x: arr.Array<f64>, y: [i64]) -> ScoreClassifier fails { Error } {
+pub fn MultinomialNB.fit(o: MultinomialNB, x: arr.Array<f64>, y: [i64], sample_weight: Option<Vec<f64>> = .None) -> ScoreClassifier fails { Error } {
     let (rows, n) = table(x)?
     let (classes, codes) = two_or_more(y, rows)?
+    let sw = sample_weights(rows, sample_weight)?
     let k = classes.len()
-    let s = class_sums(x, codes, k)?
+    let s: Vec<f64> = [0.0 for _ in 0..k * n]
+    let mass: Vec<f64> = [0.0 for _ in 0..k]
+    let v = x.values()
+    for i in 0..rows {
+        mass[codes[i]] += sw[i]
+        for j in 0..n { need(v[i * n + j] >= 0.0, "x")?; s[codes[i] * n + j] += sw[i] * v[i * n + j] }
+    }
+    let total: f64 = 0.0
+    for t in mass { total += t }
     let w: Vec<f64> = []
     for c in 0..k { let all: f64 = 0.0; for j in 0..n { all += s[c * n + j] + o.alpha }; for j in 0..n { w.push(((s[c * n + j] + o.alpha) / all).ln()) } }
-    ScoreClassifier { classes: move classes, kind: .Linear { weight: move w, start: [p.ln() for p in shares(codes, k)] }, cols: n }
+    ScoreClassifier { classes: move classes, kind: .Linear { weight: move w, start: [(mass[c] / total).ln() for c in 0..k] }, cols: n }
 }
 /// `MultinomialNB` that learns each class from the rows outside it, which suits uneven classes.
 @derive(Copy)

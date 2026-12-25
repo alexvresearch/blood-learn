@@ -5,8 +5,9 @@ namespace learn
 /// from the best of `n_init` random starts by k-means++, which differ from scikit-learn's.
 pub struct KMeans { pub n_clusters: u64 = 8, pub init: Option<arr.Array<f64>> = .None, pub n_init: u64 = 1, pub max_iter: u64 = 300, pub tol: f64 = 0.0001, pub seed: u64 = 0 }
 pub struct KMeansModel { pub centers: arr.Array<f64>, pub labels: Vec<i64>, pub inertia: f64, pub n_iter: u64 }
-pub fn KMeans.fit(o: KMeans, x: arr.Array<f64>) -> KMeansModel fails { Error } {
+pub fn KMeans.fit(o: KMeans, x: arr.Array<f64>, sample_weight: Option<Vec<f64>> = .None) -> KMeansModel fails { Error } {
     let (rows, cols) = table(x)?
+    let sw = sample_weights(rows, sample_weight)?
     let v = x.values()
     if o.init is .Some(c) { let (k, _) = table_like(c, cols)?; need(k == o.n_clusters, "init")? }
     need(o.n_clusters > 0 && o.n_clusters <= rows, "n_clusters")?
@@ -18,7 +19,7 @@ pub fn KMeans.fit(o: KMeans, x: arr.Array<f64>) -> KMeansModel fails { Error } {
     let best: Option<KMeansModel> = .None
     for _ in 0..(if o.init.is_some() { 1 } else { o.n_init }) {
         let start = if o.init is .Some(c) { c.values().to_vec() } else { scatter(v, rows, cols, o.n_clusters, mut r) }
-        let m = lloyd(v, rows, cols, o.n_clusters, move start, o.max_iter, o.tol * spread)?
+        let m = lloyd(v, rows, cols, o.n_clusters, move start, o.max_iter, o.tol * spread, sw)?
         let better = if best is .Some(b) { m.inertia < b.inertia } else { true }
         if better { best = .Some(move m) }
     }
@@ -53,12 +54,19 @@ priv fn assign(v: [f64], cols: u64, c: [f64], k: u64, mut labels: [u64]) -> (boo
     }
     (moved, sum)
 }
-priv fn lloyd(v: [f64], rows: u64, cols: u64, k: u64, move c: Vec<f64>, turns: u64, tol: f64) -> KMeansModel fails { Error } {
+priv fn weighted_centres(v: [f64], cols: u64, labels: [u64], k: u64, sw: [f64]) -> (Vec<f64>, Vec<f64>) {
+    let c: Vec<f64> = [0.0 for _ in 0..k * cols]
+    let n: Vec<f64> = [0.0 for _ in 0..k]
+    for i in 0..labels.len() { n[labels[i]] += sw[i]; for j in 0..cols { c[labels[i] * cols + j] += sw[i] * v[i * cols + j] } }
+    for i in 0..c.len() { if n[i / cols] > 0.0 { c[i] /= n[i / cols] } }
+    (move c, move n)
+}
+priv fn lloyd(v: [f64], rows: u64, cols: u64, k: u64, move c: Vec<f64>, turns: u64, tol: f64, sw: [f64]) -> KMeansModel fails { Error } {
     let labels: Vec<u64> = [NOWHERE for _ in 0..rows]
     let n_iter = turns
     for t in 0..turns {
         let (moved, _) = assign(v, cols, c, k, mut labels)
-        let (next, sizes) = centres(v, cols, labels, k)
+        let (next, sizes) = weighted_centres(v, cols, labels, k, sw)
         // An empty cluster takes the row furthest from its own centre.
         let empty = [g for g in 0..k if sizes[g] == 0.0]
         if !empty.is_empty() {
