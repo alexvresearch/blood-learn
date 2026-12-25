@@ -61,10 +61,24 @@ pub fn LogisticRegression.fit_csr(o: LogisticRegression, x: Csr, y: [i64], sampl
     o.fit(x.to_dense()?, y, sample_weight)?
 }
 pub fn Logistic.predict_csr(m: Logistic, x: Csr) -> Vec<i64> fails { Error } {
-    m.predict(x.to_dense()?)?
+    m.linear.predict_csr(x)?
 }
 pub fn Logistic.predict_proba_csr(m: Logistic, x: Csr) -> arr.Array<f64> fails { Error } {
-    m.predict_proba(x.to_dense()?)?
+    need(x.cols == m.linear.coef[0].len(), "columns")?
+    let out: Vec<f64> = []
+    if m.linear.coef.len() == 1 {
+        for i in 0..x.rows {
+            let z = csr_dot(x, i, m.linear.coef[0]) + m.linear.intercept[0]
+            out.push(sigmoid(-z))
+            out.push(sigmoid(z))
+        }
+    } else {
+        for i in 0..x.rows {
+            for k in 0..m.linear.coef.len() { out.push(csr_dot(x, i, m.linear.coef[k]) + m.linear.intercept[k]) }
+        }
+        soften(mut out, m.linear.classes.len())
+    }
+    grid(move out, x.rows, m.linear.classes.len())?
 }
 pub fn Ridge.fit_csr(o: Ridge, x: Csr, y: [f64], sample_weight: Option<Vec<f64>> = .None) -> LinearModel fails { Error } {
     o.fit(x.to_dense()?, y, sample_weight)?
@@ -74,7 +88,22 @@ pub fn LinearModel.predict_csr(m: LinearModel, x: Csr) -> Vec<f64> fails { Error
     [csr_dot(x, i, m.coef) + m.intercept for i in 0..x.rows]
 }
 pub fn LinearClassifier.predict_csr(m: LinearClassifier, x: Csr) -> Vec<i64> fails { Error } {
-    m.predict(x.to_dense()?)?
+    need(x.cols == m.coef[0].len(), "columns")?
+    let out: Vec<i64> = []
+    for i in 0..x.rows {
+        if m.coef.len() == 1 {
+            out.push(if csr_dot(x, i, m.coef[0]) + m.intercept[0] > 0.0 { m.classes[1] } else { m.classes[0] })
+        } else {
+            let best: u64 = 0
+            let score = csr_dot(x, i, m.coef[0]) + m.intercept[0]
+            for k in 1..m.coef.len() {
+                let s = csr_dot(x, i, m.coef[k]) + m.intercept[k]
+                if s > score { score = s; best = k }
+            }
+            out.push(m.classes[best])
+        }
+    }
+    move out
 }
 pub fn MultinomialNB.fit_csr(o: MultinomialNB, x: Csr, y: [i64], sample_weight: Option<Vec<f64>> = .None) -> ScoreClassifier fails { Error } {
     o.fit(x.to_dense()?, y, sample_weight)?

@@ -717,6 +717,7 @@ test "sparse tables, sample weights and leaf-limited histogram growth" {
     assert sparse.to_dense()?.values() == x.values()
     let fitted = LogisticRegression { c: 1.0 }.fit_csr(sparse, yc)?
     assert same_labels(fitted.predict_csr(sparse)?, LogisticRegression { c: 1.0 }.fit(x, yc)?.predict(x)?)
+    assert close_all(fitted.predict_proba_csr(sparse)?.values().to_vec(), LogisticRegression { c: 1.0 }.fit(x, yc)?.predict_proba(x)?.values().to_vec(), 1e-12)
     assert try { let _ = csr_matrix(1, 2, [0, 1], [2], [1.0])?; false } catch { e => bad(e, "indices") }
     assert try { let _ = Ridge {}.fit(x, yr, .Some([1.0, 1.0, -1.0, 1.0, 1.0]))?; false } catch { e => bad(e, "sample_weight") }
     let wide_v: Vec<f64> = []
@@ -737,7 +738,10 @@ test "sparse tables, sample weights and leaf-limited histogram growth" {
     let heavy: Vec<f64> = [if i >= 6 { 4.0 } else { 1.0 } for i in 0u64..12]
     let boosted = HistGradientBoostingRegressor { max_iter: 10, max_depth: 2, max_leaf_nodes: 4, min_samples_leaf: 1 }.fit(wide, yr_wide, .Some(heavy))?
     assert r2_score(yr_wide, boosted.predict(wide)?)? > 0.8
-    let nb = GaussianNB {}.fit(x, yc, .Some(w))?
+    let nb = GaussianNB {}.fit(x, yc, .Some(w.clone()))?
     assert same_labels(nb.predict(take_rows(x, [0, 1, 2, 3])?)?, [0, 0, 1, 1])
+    let svc = LinearSVC { c: 1.0 }.fit(x, yc, .Some(w))?
+    let svc4 = LinearSVC { c: 1.0 }.fit(take_rows(x, [0, 1, 2, 3])?, yc[0..4])?
+    assert same_labels(svc.predict(take_rows(x, [0, 1, 2, 3])?)?, svc4.predict(take_rows(x, [0, 1, 2, 3])?)?)
     }
 }

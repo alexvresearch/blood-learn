@@ -608,10 +608,11 @@ pub fn RidgeClassifier.fit(o: RidgeClassifier, x: arr.Array<f64>, y: [i64]) -> L
 /// As in liblinear, the intercept is penalised like any other coefficient.
 @derive(Copy)
 pub struct LinearSVC { pub c: f64 = 1.0, pub fit_intercept: bool = true }
-pub fn LinearSVC.fit(o: LinearSVC, x: arr.Array<f64>, y: [i64]) -> LinearClassifier fails { Error } {
+pub fn LinearSVC.fit(o: LinearSVC, x: arr.Array<f64>, y: [i64], sample_weight: Option<Vec<f64>> = .None) -> LinearClassifier fails { Error } {
     need(o.c > 0.0, "c")?
     let (rows, cols) = table(x)?
     let (classes, codes) = two_or_more(y, rows)?
+    let sw = sample_weights(rows, sample_weight)?
     let n = cols + (if o.fit_intercept { 1 } else { 0 })
     let v: Vec<f64> = []
     for i in 0..rows { for j in 0..cols { v.push(x.values()[i * cols + j]) }; if o.fit_intercept { v.push(1.0) } }
@@ -620,7 +621,7 @@ pub fn LinearSVC.fit(o: LinearSVC, x: arr.Array<f64>, y: [i64]) -> LinearClassif
     for k in first..out.classes.len() {
         let t: Vec<f64> = [if c == k { 1.0 } else { -1.0 } for c in codes]
         // A constant column takes the intercept's place, so `newton` fits none itself.
-        let w = newton(v, rows, n, 1, 1.0, false, [0.0 for _ in 0..n + 1], 1e-12, []) { i, z, mut s =>
+        let w = newton(v, rows, n, 1, 1.0, false, [0.0 for _ in 0..n + 1], 1e-12, sw) { i, z, mut s =>
             let short = 1.0 - t[i] * z[0]
             if short > 0.0 { s[0] = -2.0 * o.c * t[i] * short; s[1] = 2.0 * o.c; o.c * short * short } else { s[0] = 0.0; s[1] = 0.0; 0.0 }
         }?
