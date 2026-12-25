@@ -57,7 +57,7 @@ priv fn csr_dot(m: Csr, row: u64, coef: [f64]) -> f64 {
     s
 }
 
-pub fn LogisticRegression.fit_csr(o: LogisticRegression, x: Csr, y: [i64], sample_weight: Option<Vec<f64>> = .None) -> Logistic fails { Error } {
+pub fn LogisticRegression.fit_csr(o: LogisticRegression, x: Csr, y: [i64], sample_weight: Option<Vec<f64>> = .None) -> Logistic needs { std.tasks.Tasks } fails { Error } {
     o.fit(x.to_dense()?, y, sample_weight)?
 }
 pub fn Logistic.predict_csr(m: Logistic, x: Csr) -> Vec<i64> fails { Error } {

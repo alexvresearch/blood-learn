@@ -25,6 +25,7 @@ fn wave(n: u64, seed: u64) -> (arr.Array<f64>, Vec<f64>) fails { arr.Error } {
 fn bad(e: Error, name: str) -> bool { if e is .BadOption { name: n } { n == name } else { false } }
 
 test "random forests and extra trees learn a curved border" {
+    provide { std.tasks.PoolTasks } {
     let (x, y) = moons(300, 1)?
     let (q, want) = moons(200, 2)?
     let line = accuracy_score(want, LogisticRegression {}.fit(x, y)?.predict(q)?)?
@@ -35,16 +36,20 @@ test "random forests and extra trees learn a curved border" {
         let p = m.predict_proba(q)?
         for i in 0u64..200 { assert (p.values()[i * 2] + p.values()[i * 2 + 1] - 1.0).abs() < 1e-12 }
     }
+    }
 }
 test "forests for numbers beat one tree on new rows" {
+    provide { std.tasks.PoolTasks } {
     let (x, y) = wave(300, 3)?
     let (q, want) = wave(200, 4)?
     let one = r2_score(want, DecisionTreeRegressor {}.fit(x, y)?.predict(q)?)?
     for extra in [false, true] { assert r2_score(want, RandomForestRegressor { n_estimators: 40, extra }.fit(x, y)?.predict(q)?)? > one }
     let share = RandomForestRegressor { n_estimators: 20 }.fit(x, y)?.feature_importances()
     assert share[2] < 0.05 && share[0] > 0.2 && share[1] > 0.2
+    }
 }
 test "a seed fixes every random draw" {
+    provide { std.tasks.PoolTasks } {
     let (x, y) = moons(80, 5)?
     let a = RandomForestClassifier { n_estimators: 5, seed: 9 }.fit(x, y)?.predict_proba(x)?
     assert a.values() == RandomForestClassifier { n_estimators: 5, seed: 9 }.fit(x, y)?.predict_proba(x)?.values()
@@ -53,16 +58,20 @@ test "a seed fixes every random draw" {
     assert train_test_split(50, 0.3, 1)? != train_test_split(50, 0.3, 2)?
     let k = KMeans { n_clusters: 3, seed: 4 }
     assert k.fit(x)?.labels == k.fit(x)?.labels
+    }
 }
 test "k-means++ finds clear groups and more starts never do worse" {
+    provide { std.tasks.PoolTasks } {
     let r = std.rand.seeded(6)
     let v: Vec<f64> = [(i / 2 % 4).to_f64() * 10.0 + r.range_f64(-1.0, 1.0) for i in 0u64..400]
     let x = arr.from_vec<f64>(move v, [200, 2])?
     let m = KMeans { n_clusters: 4, n_init: 5 }.fit(x)?
     for i in 0u64..200 { assert m.labels[i] == m.labels[i % 4] }
     assert m.inertia <= KMeans { n_clusters: 4 }.fit(x)?.inertia + 1e-9
+    }
 }
 test "splits use every row once and keep the shares of the classes" {
+    provide { std.tasks.PoolTasks } {
     let s = train_test_split(11, 0.3, 2)?
     assert s.held.len() == 4 && s.train.len() == 7
     let all = s.train.clone()
@@ -81,15 +90,19 @@ test "splits use every row once and keep the shares of the classes" {
     assert seen != [i for i in 0u64..10]
     seen.sort()
     assert seen == [i for i in 0u64..10]
+    }
 }
 test "a mixture starts from k-means when no centres are given" {
+    provide { std.tasks.PoolTasks } {
     let r = std.rand.seeded(7)
     let v: Vec<f64> = [(i % 2).to_f64() * 8.0 + r.range_f64(-1.0, 1.0) for i in 0u64..100]
     let m = GaussianMixture { n_components: 2 }.fit(arr.from_vec<f64>(move v, [100, 1])?)?
     let c = m.means.values()
     assert (c[0] - c[1]).abs() > 7.0 && (m.weights[0] - 0.5).abs() < 0.01
+    }
 }
 test "labels of text go there and back" {
+    provide { std.tasks.PoolTasks } {
     let e = fit_labels(["pear", "apple", "pear", "fig"])
     assert e.classes == ["apple", "fig", "pear"]
     let codes = e.transform(["fig", "pear"])?
@@ -97,8 +110,10 @@ test "labels of text go there and back" {
     assert e.inverse_transform(codes)? == ["fig", "pear"]
     assert try { let _ = e.transform(["kiwi"])?; false } catch { e => bad(e, "labels") }
     assert try { let _ = e.inverse_transform([3])?; false } catch { e => bad(e, "codes") }
+    }
 }
 test "bad input is refused, with the reason" {
+    provide { std.tasks.PoolTasks } {
     let (x, y) = moons(20, 8)?
     let t: Vec<f64> = [l.to_f64() for l in y]
     assert try { let _ = Ridge { alpha: -1.0 }.fit(x, t)?; false } catch { e => bad(e, "alpha") }
@@ -117,9 +132,11 @@ test "bad input is refused, with the reason" {
     assert try { let _ = LinearRegression {}.fit(x, t)?; false } catch { e => e is .NotFinite }
     let gap = arr.from_vec<f64>([1.0, std.f64.NAN], [2, 1])?
     assert try { let _ = StandardScaler {}.fit(gap)?; false } catch { e => e is .NotFinite }
+    }
 }
 /// The example in the README.
 test "from csv to a fitted model" {
+    provide { std.tasks.PoolTasks } {
     let homes = df.read_csv("city,size,rooms,price\nOslo,50,2,210\nOslo,80,3,320\nRome,60,2,230\nRome,100,4,410\nLima,70,3,300\n")?
     let by_city = homes.agg(["city"], [("price", .Mean)])?
 
@@ -136,8 +153,10 @@ test "from csv to a fitted model" {
     // The prices were made with price = 2 * size + 50 * rooms + 10.
     let m = learn.LinearRegression {}.fit(x, y)?
     assert (m.coef[0] - 2.0).abs() < 1e-8 && (m.coef[1] - 50.0).abs() < 1e-8 && (m.intercept - 10.0).abs() < 1e-7
+    }
 }
 test "a network learns curved borders and curves" {
+    provide { std.tasks.PoolTasks } {
     let (x, y) = moons(150, 11)?
     let (q, want) = moons(150, 12)?
     let line = accuracy_score(want, LogisticRegression {}.fit(x, y)?.predict(q)?)?
@@ -153,8 +172,10 @@ test "a network learns curved borders and curves" {
     assert accuracy_score(b, net.fit_classifier(a, b)?.predict(a)?)? > 0.98
     let (u, v) = wave(150, 13)?
     assert r2_score(v, MLP { hidden_layer_sizes: [16], learning_rate_init: 0.03, batch_size: 32 }.fit_regressor(u, v)?.predict(u)?)? > 0.97
+    }
 }
 test "the slopes of a network match finite differences" {
+    provide { std.tasks.PoolTasks } {
     for classes in [false, true] { for k in [1u64, 3u64] {
         let z: Vec<f64> = [0.3, -1.2, 0.8]
         z.truncate(k)
@@ -168,8 +189,10 @@ test "the slopes of a network match finite differences" {
             assert ((loss_of(up, goal, classes).0 - loss_of(down, goal, classes).0) / 2e-6 - slope[c]).abs() < 1e-7
         }
     } }
+    }
 }
 test "random cuts single out the far row" {
+    provide { std.tasks.PoolTasks } {
     let (x, _) = make_blobs(200, 2, 1, 1.0, 3)?
     let v = x.values().to_vec()
     v[0] = 60.0
@@ -178,8 +201,10 @@ test "random cuts single out the far row" {
     let s = IsolationForest {}.fit(far)?.score_samples(far)?
     for i in 1u64..200 { assert s[0] < s[i] }
     assert s[0] < -0.7 && IsolationForest {}.fit(far)?.predict(far)?[0] == -1
+    }
 }
 test "made-up data has the shape it promises" {
+    provide { std.tasks.PoolTasks } {
     let (x, y) = make_circles(100, 0.0, 0.5, 1)?
     for i in 0u64..100 { assert (dot(x.values()[i * 2..i * 2 + 2], x.values()[i * 2..i * 2 + 2]).sqrt() - (if y[i] == 1 { 0.5 } else { 1.0 })).abs() < 1e-12 }
     let (a, b, c) = make_regression(50, 4, 0.0, 2)?
@@ -189,8 +214,10 @@ test "made-up data has the shape it promises" {
     let ones: i64 = 0
     for l in half { ones += l }
     assert ones == 40
+    }
 }
 test "a grid search finds the better setting and shuffling shows which columns matter" {
+    provide { std.tasks.PoolTasks } {
     let (x, y) = wave(120, 14)?
     let folds = KFold { n_splits: 4 }.split(120)?
     let depths: Vec<u64> = [1, 6]
@@ -199,9 +226,11 @@ test "a grid search finds the better setting and shuffling shows which columns m
     let m = LinearRegression {}.fit(x, y)?
     let drop = permutation_importance(x, { q => r2_score(y, m.predict(q)?)? })?
     assert drop[1] > drop[2] + 0.1 && drop[0] > drop[2] + 0.1
+    }
 }
 
 test "votes, baselines and binarizers" {
+    provide { std.tasks.PoolTasks } {
     assert hard_vote([[1, 2, 3], [2, 2, 1], [1, 3, 1]])? == [1, 2, 1]
     assert hard_vote([[1, 2, 3], [2, 2, 1], [1, 3, 1]], .Some([1.0, 5.0, 1.0]))? == [2, 2, 1]
     assert hard_vote([[5], [4]])? == [4]
@@ -216,9 +245,11 @@ test "votes, baselines and binarizers" {
     let sets: Vec<Vec<i64>> = [[4, 1], [], [9]]
     let m = fit_multi_label_binarizer(sets)
     assert m.inverse_transform(m.transform(sets)?)? == [[1, 4], [], [9]]
+    }
 }
 
 test "nearly every new model refuses bad input" {
+    provide { std.tasks.PoolTasks } {
     let x = grid([1.0, 2.0, 3.0, 4.0, 5.0, 7.0], 3, 2)?
     let hole = grid([1.0, std.f64.NAN, 3.0, 4.0, 5.0, 7.0], 3, 2)?
     assert try { let _ = ARDRegression {}.fit(hole, [1.0, 2.0, 3.0])?; false } catch { Error.NotFinite => true, _ => false }
@@ -231,9 +262,11 @@ test "nearly every new model refuses bad input" {
     assert try { let _ = GaussianProcessClassifier {}.fit(x, [1, 1, 1])?; false } catch { Error.BadOption { .. } => true, _ => false }
     assert try { let _ = fit_missing_indicator(x)?.transform(hole)?; false } catch { Error.BadOption { .. } => true, _ => false }
     assert try { let _ = additive_chi2_sampler(grid([-1.0], 1, 1)?)?; false } catch { Error.BadOption { .. } => true, _ => false }
+    }
 }
 
 test "sgd, extra trees, adaboost regressor, bagging and spectral clustering learn simple data" {
+    provide { std.tasks.PoolTasks } {
     let x = grid([0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0, 5.0, 5.0, 6.0, 5.0, 5.0, 6.0, 6.0, 6.0], 8, 2)?
     let y: [i64] = [0, 0, 0, 0, 1, 1, 1, 1]
     let yr: [f64] = [0.0, 1.0, 1.0, 2.0, 10.0, 11.0, 11.0, 12.0]
@@ -257,9 +290,11 @@ test "sgd, extra trees, adaboost regressor, bagging and spectral clustering lear
     assert sp[0] != sp[4]
     let bk = BisectingKMeans { n_clusters: 2, seed: 0 }.fit(x)?
     assert bk.labels[0] != bk.labels[4] && bk.inertia < 10.0
+    }
 }
 
 test "tfidf vectorizer, selectors, multi-task cv and threshold helpers" {
+    provide { std.tasks.PoolTasks } {
     let docs = ["red cat sits", "blue dog runs", "red dog sits", "blue cat runs"]
     let vec = TfidfVectorizer {}.fit(docs)?
     let out = vec.transform(docs)?
@@ -280,9 +315,11 @@ test "tfidf vectorizer, selectors, multi-task cv and threshold helpers" {
     let ym = grid([2.0, 1.0, 4.0, 2.0, 6.0, 3.0, 8.0, 4.0, 10.0, 5.0, 12.0, 6.0], 6, 2)?
     let (ms, al) = MultiTaskElasticNetCV { alphas: [10.0, 1.0, 0.1], l1_ratio: 1.0, cv: 3 }.fit(x, ym)?
     assert ms.len() == 2 && al == 0.1
+    }
 }
 
 test "scorers, chunked distances, cv linear models and robust regressors" {
+    provide { std.tasks.PoolTasks } {
     let yr: [f64] = [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]
     let pr: [f64] = [1.0, 2.0, 3.0, 4.0, 5.0, 7.0]
     assert get_scorer("r2", yr, pr)? == r2_score(yr, pr)?
@@ -318,9 +355,11 @@ test "scorers, chunked distances, cv linear models and robust regressors" {
     let platt = fit_platt_scaling([-3.0, -2.0, -1.0, 1.0, 2.0, 3.0], [0, 0, 0, 1, 1, 1])?
     let pp = platt.predict_proba([-5.0, 5.0])?
     assert pp.values()[1] < 0.1 && pp.values()[3] > 0.9
+    }
 }
 
 test "kernel approximations and random projections preserve similarity" {
+    provide { std.tasks.PoolTasks } {
     let x = grid([0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 2.0, 2.0, 1.0, 1.0], 4, 4)?
     let exact = kernel_matrix(x, x, .Rbf { gamma: 0.5 })?
     let ny = Nystroem { kernel: .Rbf { gamma: 0.5 }, n_components: 4, seed: 0 }.fit(x)?
@@ -342,9 +381,11 @@ test "kernel approximations and random projections preserve similarity" {
     assert gp.transform(x)?.shape()[1] == 32
     let sp = SparseRandomProjection { n_components: 32, seed: 5 }.fit(x)?
     assert sp.transform(x)?.shape()[1] == 32
+    }
 }
 
 test "minibatch kmeans, mds, tsne, hdbscan, nusvr, sgd one-class and vectorizers" {
+    provide { std.tasks.PoolTasks } {
     let x = grid([
         0.0, 0.0, 0.2, 0.1, 0.1, 0.2, -0.1, 0.1, 0.0, 0.3,
         10.0, 10.0, 10.2, 10.1, 10.1, 10.2, 9.9, 10.1, 10.0, 10.3,
@@ -371,9 +412,11 @@ test "minibatch kmeans, mds, tsne, hdbscan, nusvr, sgd one-class and vectorizers
     assert dv.transform(recs)?.values().to_vec() == [1.0, 2.0, 0.0, 3.0, 0.0, 4.0]
     let fh = FeatureHasher { n_features: 16, alternate_sign: true }.transform(recs)?
     assert fh.shape()[0] == 2 && fh.shape()[1] == 16
+    }
 }
 
 test "nusvc, chains, ecoc, stacking, self-training, target transform and rfecv" {
+    provide { std.tasks.PoolTasks } {
     let x = grid([
         -2.0, -2.0, -1.8, -1.5, -1.5, -1.9, -2.2, -1.7,
         2.0, 2.0, 1.8, 1.5, 1.5, 1.9, 2.2, 1.7,
@@ -412,9 +455,11 @@ test "nusvc, chains, ecoc, stacking, self-training, target transform and rfecv" 
     assert scs.len() == 2 && !best_cols.is_empty()
     let (best_i, rscs) = randomized_search_cv<f64, f64, Error>([0.01, 0.1, 1.0, 10.0], xr, yr, folds, 3, 2) { p, a, b, c, d => r2_score(d, Ridge { alpha: p }.fit(a, b)?.predict(c)?)? }?
     assert rscs.len() == 3 && best_i < 4
+    }
 }
 
 test "hashing vectorizer, count sketch, neighbor transformers, feature agglomeration, patches and biclustering" {
+    provide { std.tasks.PoolTasks } {
     let hv = HashingVectorizer { n_features: 16 }.transform(["red cat sits", "blue dog runs"])?
     assert hv.shape()[0] == 2 && hv.shape()[1] == 16
     let x = grid([1.0, 1.0, 0.0, 2.0, 2.0, 0.0, 10.0, 10.0, 1.0, 11.0, 11.0, 1.0, 1.0, 1.0, 5.0, 2.0, 2.0, 5.0], 6, 3)?
@@ -438,9 +483,11 @@ test "hashing vectorizer, count sketch, neighbor transformers, feature agglomera
     assert ft.values()[0] == 2.0 && ft.values()[8] == 18.0
     let fr = freeze(LinearRegression {})
     assert fr.model.fit_intercept
+    }
 }
 
 test "histogram boosting, birch, bayesian gmm, lda, nca, elliptic envelope, dictionary, imputer, cca, rbm and random trees embedding" {
+    provide { std.tasks.PoolTasks } {
     let x = grid([
         0.0, 0.0, 0.2, 0.1, 0.1, 0.2, -0.1, 0.1, 0.0, 0.3, 0.1, -0.1,
         10.0, 10.0, 10.2, 10.1, 10.1, 10.2, 9.9, 10.1, 10.0, 10.3, 10.1, 9.9,
@@ -496,6 +543,7 @@ test "histogram boosting, birch, bayesian gmm, lda, nca, elliptic envelope, dict
     assert ct.shape() == [8, 2]
     let pipe_out = pipeline<Error>(xq, { a => StandardScaler {}.fit(a)?.transform(a)? }, { z => Ridge { alpha: 0.1 }.fit(z, [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0])?.predict(z)? })?
     assert pipe_out.len() == 8
+    }
 }
 
 fn wave_table(n: u64, d: u64) -> arr.Array<f64> fails { arr.Error } {
@@ -536,6 +584,7 @@ fn brute_near(x: arr.Array<f64>, q: [f64], k: u64) -> Vec<u64> {
     [p.1 for p in near]
 }
 test "sgd, histogram boosting, tsne, hdbscan and pipelines match recorded answers" {
+    provide { std.tasks.PoolTasks } {
     let x = grid([
         0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0,
         5.0, 5.0, 6.0, 5.0, 5.0, 6.0, 6.0, 6.0,
@@ -645,9 +694,11 @@ test "sgd, histogram boosting, tsne, hdbscan and pipelines match recorded answer
         assert qi == brute_near(xa, [0.1, -0.2, 0.3], 5)
         assert close_all(qd.values().to_vec(), [0.24039715474188456, 0.454887812214206, 0.49774093421061155, 0.6592923731128263, 0.6944988976253371], 1e-9)
     }
+    }
 }
 
 test "sparse tables, sample weights and leaf-limited histogram growth" {
+    provide { std.tasks.PoolTasks } {
     let x = grid([
         0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 8.0, 8.0,
     ], 5, 2)?
@@ -688,4 +739,5 @@ test "sparse tables, sample weights and leaf-limited histogram growth" {
     assert r2_score(yr_wide, boosted.predict(wide)?)? > 0.8
     let nb = GaussianNB {}.fit(x, yc, .Some(w))?
     assert same_labels(nb.predict(take_rows(x, [0, 1, 2, 3])?)?, [0, 0, 1, 1])
+    }
 }

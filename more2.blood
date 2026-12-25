@@ -92,7 +92,7 @@ pub fn MultiTaskLassoCV.fit(o: MultiTaskLassoCV, x: arr.Array<f64>, y: arr.Array
 /// `LogisticRegressionCV`: picks the inverse penalty `c` with the highest mean accuracy over
 /// stratified (or unshuffled) k-fold splits.
 pub struct LogisticRegressionCV { pub cs: Vec<f64> = [0.01, 0.1, 1.0, 10.0, 100.0], pub cv: u64 = 5, pub fit_intercept: bool = true }
-pub fn LogisticRegressionCV.fit(o: LogisticRegressionCV, x: arr.Array<f64>, y: [i64]) -> (Logistic, f64) fails { Error } {
+pub fn LogisticRegressionCV.fit(o: LogisticRegressionCV, x: arr.Array<f64>, y: [i64]) -> (Logistic, f64) needs { std.tasks.Tasks } fails { Error } {
     let (rows, _) = table(x)?
     same_len(rows, y.len())?
     let folds = StratifiedKFold { n_splits: o.cv }.split(y)?
@@ -250,7 +250,7 @@ pub fn RansacModel.predict(m: RansacModel, x: arr.Array<f64>) -> Vec<f64> fails 
 /// `CalibratedClassifierCV` (sigmoid / Platt scaling): maps raw binary decision scores to
 /// calibrated probabilities `1 / (1 + exp(-(a * s + b)))`.
 pub struct PlattCalibrator { pub a: f64, pub b: f64 }
-pub fn fit_platt_scaling(scores_in: [f64], y: [i64]) -> PlattCalibrator fails { Error } {
+pub fn fit_platt_scaling(scores_in: [f64], y: [i64]) -> PlattCalibrator needs { std.tasks.Tasks } fails { Error } {
     paired(scores_in.len(), y.len())?
     all_finite(scores_in)?
     let (_, codes) = classes_of(y)

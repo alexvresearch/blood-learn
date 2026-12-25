@@ -76,7 +76,7 @@ pub enum FittedClassifier {
     Score(ScoreClassifier),
 }
 
-pub fn Classifier.fit(o: Classifier, x: arr.Array<f64>, y: [i64]) -> FittedClassifier fails { Error } {
+pub fn Classifier.fit(o: Classifier, x: arr.Array<f64>, y: [i64]) -> FittedClassifier needs { std.tasks.Tasks } fails { Error } {
     match o {
         .Logistic(m) => .Logistic(m.fit(x, y)?),
         .Ridge(m) => .Linear(m.fit(x, y)?),
@@ -152,7 +152,7 @@ pub struct FittedPipelineClassifier {
     priv transforms: Vec<FittedTransform>,
     priv model: FittedClassifier,
 }
-pub fn PipelineClassifier.fit(o: PipelineClassifier, x: arr.Array<f64>, y: [i64]) -> FittedPipelineClassifier fails { Error } {
+pub fn PipelineClassifier.fit(o: PipelineClassifier, x: arr.Array<f64>, y: [i64]) -> FittedPipelineClassifier needs { std.tasks.Tasks } fails { Error } {
     let (steps, z) = fit_transforms(o.transforms, x)?
     FittedPipelineClassifier { transforms: move steps, model: o.model.fit(z, y)? }
 }
