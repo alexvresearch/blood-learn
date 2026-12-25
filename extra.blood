@@ -419,14 +419,19 @@ pub fn TargetCodes.transform(m: TargetCodes, x: arr.Array<f64>) -> arr.Array<f64
 @derive(Copy)
 pub struct SplineTransformer { pub n_knots: u64 = 5, pub degree: u64 = 3, pub quantile_knots: bool = false, pub include_bias: bool = true }
 pub struct Splines { pub knots: Vec<Vec<f64>>, degree: u64, bias: bool }
-pub fn SplineTransformer.fit(o: SplineTransformer, x: arr.Array<f64>) -> Splines fails { Error } {
-    let (_, cols) = table(x)?
+pub fn SplineTransformer.fit(o: SplineTransformer, x: arr.Array<f64>, sample_weight: Option<Vec<f64>> = .None) -> Splines fails { Error } {
+    let (rows, cols) = table(x)?
     need(o.n_knots >= 2, "n_knots")?
+    let weighted = sample_weight is .Some(_) && o.quantile_knots
+    let sw = sample_weights(rows, sample_weight)?
     let all: Vec<Vec<f64>> = []
     for j in 0..cols {
-        let s = sorted(column(x, j))
+        let col = column(x, j)
+        let s = sorted(col)
         let n = o.n_knots
-        let base: Vec<f64> = [if o.quantile_knots { quantile(s, i.to_f64() / (n - 1).to_f64()) } else { s[0] + (s[s.len() - 1] - s[0]) * i.to_f64() / (n - 1).to_f64() } for i in 0..n]
+        let base: Vec<f64> = [if o.quantile_knots {
+            if weighted { weighted_mark(col, sw, i.to_f64() / (n - 1).to_f64()) } else { quantile(s, i.to_f64() / (n - 1).to_f64()) }
+        } else { s[0] + (s[s.len() - 1] - s[0]) * i.to_f64() / (n - 1).to_f64() } for i in 0..n]
         let low = base[1] - base[0]
         let high = base[n - 1] - base[n - 2]
         let k: Vec<f64> = [base[0] - low * (o.degree - i).to_f64() for i in 0..o.degree]

@@ -76,14 +76,14 @@ pub enum FittedClassifier {
     Score(ScoreClassifier),
 }
 
-pub fn Classifier.fit(o: Classifier, x: arr.Array<f64>, y: [i64]) -> FittedClassifier needs { std.tasks.Tasks } fails { Error } {
+pub fn Classifier.fit(o: Classifier, x: arr.Array<f64>, y: [i64], sample_weight: Option<Vec<f64>> = .None) -> FittedClassifier needs { std.tasks.Tasks } fails { Error } {
     match o {
-        .Logistic(m) => .Logistic(m.fit(x, y)?),
-        .Ridge(m) => .Linear(m.fit(x, y)?),
-        .Sgd(m) => .Linear(m.fit(x, y)?),
-        .Hist(m) => .Hist(m.fit(x, y)?),
-        .Tree(m) => .Tree(m.fit(x, y)?),
-        .Gauss(m) => .Score(m.fit(x, y)?),
+        .Logistic(m) => .Logistic(m.fit(x, y, sample_weight)?),
+        .Ridge(m) => .Linear(m.fit(x, y, sample_weight)?),
+        .Sgd(m) => .Linear(m.fit(x, y, sample_weight)?),
+        .Hist(m) => .Hist(m.fit(x, y, sample_weight)?),
+        .Tree(m) => .Tree(m.fit(x, y, sample_weight)?),
+        .Gauss(m) => .Score(m.fit(x, y, sample_weight)?),
     }
 }
 
@@ -124,14 +124,14 @@ pub enum FittedRegressor {
     Tree(TreeRegressor),
 }
 
-pub fn Regressor.fit(o: Regressor, x: arr.Array<f64>, y: [f64]) -> FittedRegressor fails { Error } {
+pub fn Regressor.fit(o: Regressor, x: arr.Array<f64>, y: [f64], sample_weight: Option<Vec<f64>> = .None) -> FittedRegressor fails { Error } {
     match o {
-        .Linear(m) => .Linear(m.fit(x, y)?),
-        .Ridge(m) => .Linear(m.fit(x, y)?),
-        .Lasso(m) => .Linear(m.fit(x, y)?),
-        .Sgd(m) => .Linear(m.fit(x, y)?),
-        .Hist(m) => .Hist(m.fit(x, y)?),
-        .Tree(m) => .Tree(m.fit(x, y)?),
+        .Linear(m) => .Linear(m.fit(x, y, sample_weight)?),
+        .Ridge(m) => .Linear(m.fit(x, y, sample_weight)?),
+        .Lasso(m) => .Linear(m.fit(x, y, sample_weight)?),
+        .Sgd(m) => .Linear(m.fit(x, y, sample_weight)?),
+        .Hist(m) => .Hist(m.fit(x, y, sample_weight)?),
+        .Tree(m) => .Tree(m.fit(x, y, sample_weight)?),
     }
 }
 
@@ -221,4 +221,112 @@ pub fn FittedColumnTransformer.transform(m: FittedColumnTransformer, x: arr.Arra
     let parts: Vec<arr.Array<f64>> = []
     for p in m.parts { parts.push(p.transform.transform(take_columns(x, p.columns)?)?) }
     feature_union(parts)?
+}
+
+@derive(Copy, std.Eq)
+pub enum Vote { Hard, Soft }
+
+/// `VotingClassifier`: each model votes, and the models may themselves be weighted.
+pub struct VotingClassifier { pub estimators: Vec<Classifier>, pub voting: Vote = .Hard, pub weights: Option<Vec<f64>> = .None }
+pub struct FittedVotingClassifier { priv models: Vec<FittedClassifier>, priv voting: Vote, priv weights: Vec<f64>, pub classes: Vec<i64> }
+pub fn VotingClassifier.fit(o: VotingClassifier, x: arr.Array<f64>, y: [i64], sample_weight: Option<Vec<f64>> = .None) -> FittedVotingClassifier needs { std.tasks.Tasks } fails { Error } {
+    need(!o.estimators.is_empty(), "estimators")?
+    let (classes, _) = two_or_more(y, x.shape()[0])?
+    let w = if o.weights is .Some(v) { v.clone() } else { [1.0 for _ in 0..o.estimators.len()] }
+    same_len(o.estimators.len(), w.len())?
+    let models: Vec<FittedClassifier> = []
+    for e in o.estimators { models.push(e.fit(x, y, sample_weight.clone())?) }
+    FittedVotingClassifier { models: move models, voting: o.voting, weights: move w, classes: move classes }
+}
+pub fn FittedVotingClassifier.predict(m: FittedVotingClassifier, x: arr.Array<f64>) -> Vec<i64> fails { Error } {
+    if m.voting == .Hard {
+        let answers: Vec<Vec<i64>> = []
+        for model in m.models { answers.push(model.predict(x)?) }
+        return hard_vote(answers, .Some(m.weights.clone()))?
+    }
+    let proba = m.predict_proba(x)?
+    pick(m.classes, proba)
+}
+pub fn FittedVotingClassifier.predict_proba(m: FittedVotingClassifier, x: arr.Array<f64>) -> arr.Array<f64> fails { Error } {
+    need(m.voting == .Soft, "voting")?
+    let tables: Vec<arr.Array<f64>> = []
+    for model in m.models {
+        let p = model.predict_proba(x)?
+        need(p.shape()[1] == m.classes.len(), "classes")?
+        tables.push(move p)
+    }
+    soft_vote(tables, .Some(m.weights.clone()))?
+}
+
+/// `VotingRegressor`: the weighted mean of the models' predictions.
+pub struct VotingRegressor { pub estimators: Vec<Regressor>, pub weights: Option<Vec<f64>> = .None }
+pub struct FittedVotingRegressor { priv models: Vec<FittedRegressor>, priv weights: Vec<f64> }
+pub fn VotingRegressor.fit(o: VotingRegressor, x: arr.Array<f64>, y: [f64], sample_weight: Option<Vec<f64>> = .None) -> FittedVotingRegressor fails { Error } {
+    need(!o.estimators.is_empty(), "estimators")?
+    let w = if o.weights is .Some(v) { v.clone() } else { [1.0 for _ in 0..o.estimators.len()] }
+    same_len(o.estimators.len(), w.len())?
+    let models: Vec<FittedRegressor> = []
+    for e in o.estimators { models.push(e.fit(x, y, sample_weight.clone())?) }
+    FittedVotingRegressor { models: move models, weights: move w }
+}
+pub fn FittedVotingRegressor.predict(m: FittedVotingRegressor, x: arr.Array<f64>) -> Vec<f64> fails { Error } {
+    let (rows, _) = table(x)?
+    let out: Vec<f64> = [0.0 for _ in 0..rows]
+    let mass: f64 = 0.0
+    for t in 0..m.models.len() {
+        let pred = m.models[t].predict(x)?
+        same_len(rows, pred.len())?
+        for i in 0..rows { out[i] += m.weights[t] * pred[i] }
+        mass += m.weights[t]
+    }
+    need(mass > 0.0, "weights")?
+    [v / mass for v in out]
+}
+
+/// `MultiOutputClassifier`: one classifier per target column.
+pub struct MultiOutputClassifier { pub estimator: Classifier }
+pub struct FittedMultiOutputClassifier { priv models: Vec<FittedClassifier> }
+pub fn MultiOutputClassifier.fit(o: MultiOutputClassifier, x: arr.Array<f64>, y: arr.Array<i64>, sample_weight: Option<Vec<f64>> = .None) -> FittedMultiOutputClassifier needs { std.tasks.Tasks } fails { Error } {
+    let (rows, _) = table(x)?
+    let ys = y.shape()
+    if ys.len() != 2 || ys[0] != rows || ys[1] == 0 { fail Error.BadShape }
+    let models: Vec<FittedClassifier> = []
+    let yv = y.values()
+    for j in 0..ys[1] {
+        let target: Vec<i64> = [yv[i * ys[1] + j] for i in 0..rows]
+        models.push(o.estimator.fit(x, target, sample_weight.clone())?)
+    }
+    FittedMultiOutputClassifier { models: move models }
+}
+pub fn FittedMultiOutputClassifier.predict(m: FittedMultiOutputClassifier, x: arr.Array<f64>) -> arr.Array<i64> fails { Error } {
+    let (rows, _) = table(x)?
+    let cols = m.models.len()
+    let out: Vec<i64> = [0 for _ in 0..rows * cols]
+    for j in 0..cols {
+        let pred = m.models[j].predict(x)?
+        for i in 0..rows { out[i * cols + j] = pred[i] }
+    }
+    try { arr.from_vec<i64>(move out, [rows, cols])? } catch { _ => fail Error.BadShape }
+}
+
+/// `MultiOutputRegressor`: one regressor per target column.
+pub struct MultiOutputRegressor { pub estimator: Regressor }
+pub struct FittedMultiOutputRegressor { priv models: Vec<FittedRegressor> }
+pub fn MultiOutputRegressor.fit(o: MultiOutputRegressor, x: arr.Array<f64>, y: arr.Array<f64>, sample_weight: Option<Vec<f64>> = .None) -> FittedMultiOutputRegressor fails { Error } {
+    let (rows, _) = table(x)?
+    let (yr, yc) = table(y)?
+    same_len(rows, yr)?
+    let models: Vec<FittedRegressor> = []
+    for j in 0..yc { models.push(o.estimator.fit(x, column(y, j), sample_weight.clone())?) }
+    FittedMultiOutputRegressor { models: move models }
+}
+pub fn FittedMultiOutputRegressor.predict(m: FittedMultiOutputRegressor, x: arr.Array<f64>) -> arr.Array<f64> fails { Error } {
+    let (rows, _) = table(x)?
+    let cols = m.models.len()
+    let out: Vec<f64> = [0.0 for _ in 0..rows * cols]
+    for j in 0..cols {
+        let pred = m.models[j].predict(x)?
+        for i in 0..rows { out[i * cols + j] = pred[i] }
+    }
+    grid(move out, rows, cols)?
 }

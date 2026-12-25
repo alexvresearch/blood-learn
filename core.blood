@@ -157,6 +157,20 @@ priv fn sample_weights(rows: u64, sample_weight: Option<Vec<f64>>) -> Vec<f64> f
     need(total > 0.0, "sample_weight")?
     s.clone()
 }
+/// Value at weighted place `q` in `0..=1`, walking rows from smallest to largest.
+priv fn weighted_mark(x: [f64], sw: [f64], q: f64) -> f64 {
+    let line = [i for i in 0..x.len()]
+    std.slice.sort_by(mut line) { a, b => order(x[a], x[b]).then(a.cmp(b)) }
+    let mass: f64 = 0.0
+    for t in sw { mass += t }
+    let want = std.f64.max(0.0, std.f64.min(1.0, q)) * mass
+    let seen: f64 = 0.0
+    for i in line {
+        seen += sw[i]
+        if seen >= want { return x[i] }
+    }
+    x[line[line.len() - 1]]
+}
 
 priv fn grid(move v: Vec<f64>, rows: u64, cols: u64) -> arr.Array<f64> fails { Error } {
     try { arr.from_vec<f64>(move v, [rows, cols])? } catch { _ => fail Error.BadShape }

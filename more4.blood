@@ -741,11 +741,11 @@ pub fn RbmModel.transform(m: RbmModel, x: arr.Array<f64>) -> arr.Array<f64> fail
 /// totally random trees.
 @derive(Copy)
 pub struct RandomTreesEmbedding { pub n_estimators: u64 = 10, pub max_depth: u64 = 3, pub seed: u64 = 0 }
-pub fn RandomTreesEmbedding.fit_transform(o: RandomTreesEmbedding, x: arr.Array<f64>) -> arr.Array<f64> fails { Error } {
+pub fn RandomTreesEmbedding.fit_transform(o: RandomTreesEmbedding, x: arr.Array<f64>, sample_weight: Option<Vec<f64>> = .None) -> arr.Array<f64> fails { Error } {
     let (rows, _) = table(x)?
     let r = std.rand.seeded(o.seed)
     let y: Vec<f64> = [r.range_f64(0.0, 1.0) for _ in 0..rows]
-    let rf = RandomForestRegressor { n_estimators: o.n_estimators, max_depth: o.max_depth, extra: true, bootstrap: false, seed: o.seed }.fit(x, y)?
+    let rf = RandomForestRegressor { n_estimators: o.n_estimators, max_depth: o.max_depth, extra: true, bootstrap: false, seed: o.seed }.fit(x, y, sample_weight)?
     // Build one-hot table of leaf positions across all trees.
     let offsets: Vec<u64> = []
     let total: u64 = 0

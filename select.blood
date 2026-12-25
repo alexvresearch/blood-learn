@@ -305,6 +305,127 @@ pub fn grid_search<P, T: arr.Elem + std.Copy>(grid: [P], x: arr.Array<f64>, y: [
     for p in grid { out.push(mean_of(cross_val_score(x, y, folds) { a, b, c, d => score(p, a, b, c, d)? }?)) }
     (argmax(out), move out)
 }
+
+/// Model a `GridSearchCV` can refit after the search.
+pub enum SearchModel { Classify(Classifier), Regress(Regressor) }
+pub enum SearchFit { Classify(FittedClassifier), Regress(FittedRegressor) }
+/// `GridSearchCV`: try each value of one named parameter on unshuffled folds, then refit the best.
+pub struct GridSearchCV { pub model: SearchModel, pub param: str, pub values: Vec<f64>, pub cv: u64 = 5 }
+pub struct FittedGridSearch {
+    pub best_value: f64,
+    pub best_index: u64,
+    pub mean_test_score: Vec<f64>,
+    priv fitted: SearchFit,
+}
+priv fn set_classifier(m: Classifier, param: str, v: f64) -> Classifier fails { Error } {
+    match m {
+        .Logistic(o) => {
+            need(param == "c", "param")?
+            .Logistic(LogisticRegression { c: v, fit_intercept: o.fit_intercept, tol: o.tol })
+        }
+        .Ridge(o) => {
+            need(param == "alpha", "param")?
+            .Ridge(RidgeClassifier { alpha: v, fit_intercept: o.fit_intercept })
+        }
+        .Sgd(o) => {
+            need(param == "alpha", "param")?
+            .Sgd(SGDClassifier { loss: o.loss, alpha: v, learning_rate: o.learning_rate, eta0: o.eta0, power_t: o.power_t, fit_intercept: o.fit_intercept, max_iter: o.max_iter, tol: o.tol, shuffle: o.shuffle })
+        }
+        .Hist(o) => {
+            need(param == "max_depth" || param == "max_iter", "param")?
+            let depth = if param == "max_depth" { v.to_u64() } else { o.max_depth }
+            let steps = if param == "max_iter" { v.to_u64() } else { o.max_iter }
+            .Hist(HistGradientBoostingClassifier { learning_rate: o.learning_rate, max_iter: steps, max_depth: depth, max_leaf_nodes: o.max_leaf_nodes, min_samples_leaf: o.min_samples_leaf, max_bins: o.max_bins, l2_regularization: o.l2_regularization })
+        }
+        .Tree(o) => {
+            need(param == "max_depth", "param")?
+            .Tree(DecisionTreeClassifier { criterion: o.criterion, max_depth: v.to_u64(), min_samples_split: o.min_samples_split, min_samples_leaf: o.min_samples_leaf, min_impurity_decrease: o.min_impurity_decrease })
+        }
+        .Gauss(_) => fail Error.BadOption { name: "param" },
+    }
+}
+priv fn set_regressor(m: Regressor, param: str, v: f64) -> Regressor fails { Error } {
+    match m {
+        .Linear(o) => {
+            need(param == "fit_intercept", "param")?
+            .Linear(LinearRegression { fit_intercept: v != 0.0 })
+        }
+        .Ridge(o) => {
+            need(param == "alpha", "param")?
+            .Ridge(Ridge { alpha: v, fit_intercept: o.fit_intercept })
+        }
+        .Lasso(o) => {
+            need(param == "alpha", "param")?
+            .Lasso(Lasso { alpha: v, fit_intercept: o.fit_intercept, max_iter: o.max_iter, tol: o.tol })
+        }
+        .Sgd(o) => {
+            need(param == "alpha", "param")?
+            .Sgd(SGDRegressor { loss: o.loss, alpha: v, learning_rate: o.learning_rate, eta0: o.eta0, power_t: o.power_t, fit_intercept: o.fit_intercept, max_iter: o.max_iter, tol: o.tol, shuffle: o.shuffle })
+        }
+        .Hist(o) => {
+            need(param == "max_depth" || param == "max_iter", "param")?
+            let depth = if param == "max_depth" { v.to_u64() } else { o.max_depth }
+            let steps = if param == "max_iter" { v.to_u64() } else { o.max_iter }
+            .Hist(HistGradientBoostingRegressor { learning_rate: o.learning_rate, max_iter: steps, max_depth: depth, max_leaf_nodes: o.max_leaf_nodes, min_samples_leaf: o.min_samples_leaf, max_bins: o.max_bins, l2_regularization: o.l2_regularization })
+        }
+        .Tree(o) => {
+            need(param == "max_depth", "param")?
+            .Tree(DecisionTreeRegressor { max_depth: v.to_u64(), min_samples_split: o.min_samples_split, min_samples_leaf: o.min_samples_leaf, min_impurity_decrease: o.min_impurity_decrease })
+        }
+    }
+}
+pub fn GridSearchCV.fit_classifier(o: GridSearchCV, x: arr.Array<f64>, y: [i64], sample_weight: Option<Vec<f64>> = .None) -> FittedGridSearch needs { std.tasks.Tasks } fails { Error } {
+    need(o.values.len() > 0, "values")?
+    let .Classify(base) = o.model else { fail Error.BadOption { name: "model" } }
+    let folds = StratifiedKFold { n_splits: o.cv }.split(y)?
+    let scores: Vec<f64> = []
+    for v in o.values {
+        let model = set_classifier(base, o.param.clone(), v)?
+        let miss: f64 = 0.0
+        for f in folds {
+            let tw: Option<Vec<f64>> = if sample_weight is .Some(s) { .Some(take(s, f.train)) } else { .None }
+            let fitted = model.fit(take_rows(x, f.train)?, take(y, f.train), tw)?
+            miss += accuracy_score(take(y, f.held), fitted.predict(take_rows(x, f.held)?)?)?
+        }
+        scores.push(miss / folds.len().to_f64())
+    }
+    let best = argmax(scores)
+    let chosen = set_classifier(base, o.param.clone(), o.values[best])?
+    FittedGridSearch { best_value: o.values[best], best_index: best, mean_test_score: move scores, fitted: .Classify(chosen.fit(x, y, sample_weight)?) }
+}
+pub fn GridSearchCV.fit_regressor(o: GridSearchCV, x: arr.Array<f64>, y: [f64], sample_weight: Option<Vec<f64>> = .None) -> FittedGridSearch fails { Error } {
+    need(o.values.len() > 0, "values")?
+    let .Regress(base) = o.model else { fail Error.BadOption { name: "model" } }
+    let (rows, _) = table(x)?
+    same_len(rows, y.len())?
+    let folds = KFold { n_splits: o.cv }.split(rows)?
+    let scores: Vec<f64> = []
+    for v in o.values {
+        let model = set_regressor(base, o.param.clone(), v)?
+        let miss: f64 = 0.0
+        for f in folds {
+            let tw: Option<Vec<f64>> = if sample_weight is .Some(s) { .Some(take(s, f.train)) } else { .None }
+            let fitted = model.fit(take_rows(x, f.train)?, take(y, f.train), tw)?
+            miss += r2_score(take(y, f.held), fitted.predict(take_rows(x, f.held)?)?)?
+        }
+        scores.push(miss / folds.len().to_f64())
+    }
+    let best = argmax(scores)
+    let chosen = set_regressor(base, o.param.clone(), o.values[best])?
+    FittedGridSearch { best_value: o.values[best], best_index: best, mean_test_score: move scores, fitted: .Regress(chosen.fit(x, y, sample_weight)?) }
+}
+pub fn FittedGridSearch.predict_class(m: FittedGridSearch, x: arr.Array<f64>) -> Vec<i64> fails { Error } {
+    match m.fitted {
+        .Classify(f) => f.predict(x)?,
+        .Regress(_) => fail Error.BadOption { name: "model" },
+    }
+}
+pub fn FittedGridSearch.predict(m: FittedGridSearch, x: arr.Array<f64>) -> Vec<f64> fails { Error } {
+    match m.fitted {
+        .Regress(f) => f.predict(x)?,
+        .Classify(_) => fail Error.BadOption { name: "model" },
+    }
+}
 /// How much `score` drops when each column is shuffled, on average over `repeats`.
 pub fn permutation_importance(x: arr.Array<f64>, score: arr.Array<f64> -> f64 fails E, repeats: u64 = 5, seed: u64 = 0) -> Vec<f64> fails { Error, E } {
     let (rows, cols) = table(x)?

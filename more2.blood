@@ -216,35 +216,41 @@ pub fn TheilSenRegressor.fit(o: TheilSenRegressor, x: arr.Array<f64>, y: [f64]) 
 @derive(Copy)
 pub struct RANSACRegressor { pub residual_threshold: f64, pub max_trials: u64 = 100, pub fit_intercept: bool = true, pub seed: u64 = 0 }
 pub struct RansacModel { pub model: LinearModel, pub inliers: Vec<bool> }
-pub fn RANSACRegressor.fit(o: RANSACRegressor, x: arr.Array<f64>, y: [f64]) -> RansacModel fails { Error } {
+pub fn RANSACRegressor.fit(o: RANSACRegressor, x: arr.Array<f64>, y: [f64], sample_weight: Option<Vec<f64>> = .None) -> RansacModel fails { Error } {
     need(o.residual_threshold > 0.0, "residual_threshold")?
     need(o.max_trials > 0, "max_trials")?
     let (rows, cols) = table(x)?
     same_len(rows, y.len())?
     all_finite(y)?
+    let sw = sample_weights(rows, sample_weight)?
+    let weighted = sample_weight is .Some(_)
     let need_rows = cols + (if o.fit_intercept { 1 } else { 0 })
     need(rows >= need_rows, "x")?
     let r = std.rand.seeded(o.seed)
     let line = [i for i in 0..rows]
-    let best_count: u64 = 0
+    let best_count: f64 = 0.0
     let best_mask: Vec<bool> = [false for _ in 0..rows]
     for _ in 0..o.max_trials {
         r.shuffle(mut line)
         let sub = line[0..need_rows].to_vec()
+        let tw: Option<Vec<f64>> = if weighted { .Some(take(sw, sub)) } else { .None }
         let ok: Option<LinearModel> = try {
-            let m = LinearRegression { fit_intercept: o.fit_intercept }.fit(take_rows(x, sub)?, take(y, sub))?
+            let m = LinearRegression { fit_intercept: o.fit_intercept }.fit(take_rows(x, sub)?, take(y, sub), tw)?
             Option.Some(m)
         } catch { _ => Option.None }
         let .Some(m) = ok else { continue }
         let preds = m.predict(x)?
         let mask: Vec<bool> = [(preds[i] - y[i]).abs() <= o.residual_threshold for i in 0..rows]
-        let cnt: u64 = 0
-        for b in mask { if b { cnt += 1 } }
+        let cnt: f64 = 0.0
+        for i in 0..rows { if mask[i] { cnt += sw[i] } }
         if cnt > best_count { best_count = cnt; best_mask = move mask }
     }
-    if best_count < need_rows { fail Error.NotConverged }
+    let kept: f64 = 0.0
+    for i in 0..rows { if best_mask[i] { kept += 1.0 } }
+    if kept < need_rows.to_f64() { fail Error.NotConverged }
     let in_rows: Vec<u64> = [i for i in 0..rows if best_mask[i]]
-    let refit = LinearRegression { fit_intercept: o.fit_intercept }.fit(take_rows(x, in_rows)?, take(y, in_rows))?
+    let rw: Option<Vec<f64>> = if weighted { .Some(take(sw, in_rows)) } else { .None }
+    let refit = LinearRegression { fit_intercept: o.fit_intercept }.fit(take_rows(x, in_rows)?, take(y, in_rows), rw)?
     RansacModel { model: move refit, inliers: move best_mask }
 }
 pub fn RansacModel.predict(m: RansacModel, x: arr.Array<f64>) -> Vec<f64> fails { Error } { m.model.predict(x)? }
@@ -252,16 +258,109 @@ pub fn RansacModel.predict(m: RansacModel, x: arr.Array<f64>) -> Vec<f64> fails 
 /// `CalibratedClassifierCV` (sigmoid / Platt scaling): maps raw binary decision scores to
 /// calibrated probabilities `1 / (1 + exp(-(a * s + b)))`.
 pub struct PlattCalibrator { pub a: f64, pub b: f64 }
-pub fn fit_platt_scaling(scores_in: [f64], y: [i64]) -> PlattCalibrator needs { std.tasks.Tasks } fails { Error } {
+pub fn fit_platt_scaling(scores_in: [f64], y: [i64], sample_weight: Option<Vec<f64>> = .None) -> PlattCalibrator needs { std.tasks.Tasks } fails { Error } {
     paired(scores_in.len(), y.len())?
     all_finite(scores_in)?
     let (_, codes) = classes_of(y)
     need(codes.len() == y.len(), "y")?
     let x = grid(scores_in.to_vec(), scores_in.len(), 1)?
     let yi: Vec<i64> = [c.to_i64() for c in codes]
-    let m = LogisticRegression { c: 1e6, fit_intercept: true }.fit(x, yi)?
+    let m = LogisticRegression { c: 1e6, fit_intercept: true }.fit(x, yi, sample_weight)?
     PlattCalibrator { a: m.linear.coef[0][0], b: m.linear.intercept[0] }
 }
+/// `CalibratedClassifierCV` with sigmoid calibration. Each fold fits `model`, then a Platt map
+/// from the held-out scores. Prediction averages the calibrated fold probabilities.
+pub struct CalibratedClassifierCV { pub model: Classifier, pub cv: u64 = 5 }
+pub struct CalibratedClassifier {
+    pub classes: Vec<i64>,
+    priv folds: Vec<FittedClassifier>,
+    priv maps: Vec<Vec<PlattCalibrator>>,
+}
+priv fn FittedClassifier.raw_scores(m: FittedClassifier, x: arr.Array<f64>) -> arr.Array<f64> fails { Error } {
+    match m {
+        .Logistic(f) => f.decision_function(x)?,
+        .Linear(f) => f.decision_function(x)?,
+        .Hist(f) => f.predict_proba(x)?,
+        .Tree(f) => f.predict_proba(x)?,
+        .Score(f) => f.predict_proba(x)?,
+    }
+}
+priv fn FittedClassifier.class_names(m: FittedClassifier) -> Vec<i64> {
+    match m {
+        .Logistic(f) => f.linear.classes.clone(),
+        .Linear(f) => f.classes.clone(),
+        .Hist(f) => f.classes.clone(),
+        .Tree(f) => f.classes.clone(),
+        .Score(f) => f.classes.clone(),
+    }
+}
+pub fn CalibratedClassifierCV.fit(o: CalibratedClassifierCV, x: arr.Array<f64>, y: [i64], sample_weight: Option<Vec<f64>> = .None) -> CalibratedClassifier needs { std.tasks.Tasks } fails { Error } {
+    let (rows, _) = table(x)?
+    let (classes, _) = two_or_more(y, rows)?
+    let sw = sample_weights(rows, sample_weight)?
+    let folds = StratifiedKFold { n_splits: o.cv }.split(y)?
+    let fitted: Vec<FittedClassifier> = []
+    let maps: Vec<Vec<PlattCalibrator>> = []
+    for f in folds {
+        let tw: Option<Vec<f64>> = if sample_weight is .Some(_) { .Some(take(sw, f.train)) } else { .None }
+        let hw: Option<Vec<f64>> = if sample_weight is .Some(_) { .Some(take(sw, f.held)) } else { .None }
+        let model = o.model.fit(take_rows(x, f.train)?, take(y, f.train), tw)?
+        let raw = model.raw_scores(take_rows(x, f.held)?)?
+        let held = take(y, f.held)
+        let width = raw.shape()[1]
+        let one: Vec<PlattCalibrator> = []
+        if classes.len() == 2 {
+            let score: Vec<f64> = if width == 1 { raw.values().to_vec() } else { [raw.values()[i * width + 1] for i in 0..held.len()] }
+            let marks: Vec<i64> = [if held[i] == classes[1] { 1 } else { 0 } for i in 0..held.len()]
+            one.push(fit_platt_scaling(score, marks, hw)?)
+        } else {
+            for c in 0..classes.len() {
+                let score: Vec<f64> = [raw.values()[i * width + std.num.min(c, width - 1)] for i in 0..held.len()]
+                let marks: Vec<i64> = [if held[i] == classes[c] { 1 } else { 0 } for i in 0..held.len()]
+                one.push(fit_platt_scaling(score, marks, hw.clone())?)
+            }
+        }
+        fitted.push(move model)
+        maps.push(move one)
+    }
+    CalibratedClassifier { classes: move classes, folds: move fitted, maps: move maps }
+}
+pub fn CalibratedClassifier.predict_proba(m: CalibratedClassifier, x: arr.Array<f64>) -> arr.Array<f64> fails { Error } {
+    let (rows, _) = table(x)?
+    let k = m.classes.len()
+    let out: Vec<f64> = [0.0 for _ in 0..rows * k]
+    for t in 0..m.folds.len() {
+        let raw = m.folds[t].raw_scores(x)?
+        let width = raw.shape()[1]
+        if k == 2 {
+            for i in 0..rows {
+                let s = if width == 1 { raw.values()[i] } else { raw.values()[i * width + 1] }
+                let p = sigmoid(m.maps[t][0].a * s + m.maps[t][0].b)
+                out[i * 2] += 1.0 - p
+                out[i * 2 + 1] += p
+            }
+        } else {
+            for i in 0..rows {
+                let mass: f64 = 0.0
+                for c in 0..k {
+                    let s = raw.values()[i * width + std.num.min(c, width - 1)]
+                    let p = sigmoid(m.maps[t][c].a * s + m.maps[t][c].b)
+                    out[i * k + c] += p
+                    mass += p
+                }
+                if mass > 0.0 { for c in 0..k { out[i * k + c] = out[i * k + c] } }
+            }
+        }
+    }
+    let n = m.folds.len().to_f64()
+    for i in 0..rows {
+        let mass: f64 = 0.0
+        for c in 0..k { out[i * k + c] /= n; mass += out[i * k + c] }
+        if mass > 0.0 { for c in 0..k { out[i * k + c] /= mass } }
+    }
+    grid(move out, rows, k)?
+}
+pub fn CalibratedClassifier.predict(m: CalibratedClassifier, x: arr.Array<f64>) -> Vec<i64> fails { Error } { pick(m.classes, m.predict_proba(x)?) }
 pub fn PlattCalibrator.predict_proba(m: PlattCalibrator, scores_in: [f64]) -> arr.Array<f64> fails { Error } {
     all_finite(scores_in)?
     let out: Vec<f64> = []

@@ -173,18 +173,23 @@ pub enum Bins { Uniform, Quantile }
 @derive(Copy)
 pub struct KBinsDiscretizer { pub n_bins: u64 = 5, pub strategy: Bins = .Quantile }
 pub struct Binned { pub edges: Vec<Vec<f64>> }
-pub fn KBinsDiscretizer.fit(o: KBinsDiscretizer, x: arr.Array<f64>) -> Binned fails { Error } {
+pub fn KBinsDiscretizer.fit(o: KBinsDiscretizer, x: arr.Array<f64>, sample_weight: Option<Vec<f64>> = .None) -> Binned fails { Error } {
     need(o.n_bins >= 2, "n_bins")?
-    let (_, cols) = table(x)?
+    let (rows, cols) = table(x)?
+    let weighted = sample_weight is .Some(_) && o.strategy == .Quantile
+    let sw = sample_weights(rows, sample_weight)?
     let edges: Vec<Vec<f64>> = []
     for j in 0..cols {
-        let c = sorted(column(x, j))
+        let col = column(x, j)
+        let c = sorted(col)
         let low = c[0]
         let high = c[c.len() - 1]
         let e: Vec<f64> = []
         for b in 0..o.n_bins + 1 {
             let q = if b == o.n_bins { 100.0 } else { b.to_f64() * (100.0 / o.n_bins.to_f64()) }
-            let t = if o.strategy == .Uniform { if b == o.n_bins { high } else { low + b.to_f64() * ((high - low) / o.n_bins.to_f64()) } } else { averaged(c, q) }
+            let t = if o.strategy == .Uniform { if b == o.n_bins { high } else { low + b.to_f64() * ((high - low) / o.n_bins.to_f64()) } }
+                else if weighted { weighted_mark(col, sw, q / 100.0) }
+                else { averaged(c, q) }
             // Bins with next to nothing in them are merged, except the last, which holds the
             // largest value.
             if b == o.n_bins || e.is_empty() || t - e[e.len() - 1] > 1e-8 { e.push(t) }

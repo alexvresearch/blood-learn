@@ -103,9 +103,11 @@ pub fn FittedSelect.transform(m: FittedSelect, x: arr.Array<f64>) -> arr.Array<f
 pub struct TruncatedSVD { pub n_components: u64 = 2 }
 pub fn TruncatedSVD.fit(o: TruncatedSVD, x: arr.Array<f64>) -> Projection fails { Error } { truncated_svd(x, o.n_components)? }
 
-/// `KernelPCA`: principal directions in the space of a kernel, on the training rows.
+/// `KernelPCA`: principal directions in the space of a kernel. `fit` keeps the training kernel so
+/// new rows can be projected with `transform`.
 @derive(Copy)
 pub struct KernelPCA { pub n_components: u64 = 2, pub kernel: Kernel = .Linear }
+pub fn KernelPCA.fit(o: KernelPCA, x: arr.Array<f64>) -> KernelPca fails { Error } { fit_kernel_pca(x, o.n_components, o.kernel)? }
 pub fn KernelPCA.fit_transform(o: KernelPCA, x: arr.Array<f64>) -> arr.Array<f64> fails { Error } { kernel_pca(x, o.n_components, o.kernel)? }
 
 /// `NMF`: non-negative factors. The start is a fixed pattern, not scikit-learn's random draw.

@@ -104,21 +104,49 @@ priv fn offer_at(mut dist: [f64], mut which: [u64], base: u64, filled: u64, k: u
     which[base + at] = r
     n
 }
-/// Euclidean neighbours for every query row. A tile of queries reuses each training row.
-priv fn closest_many(t: [f64], cols: u64, q: [f64], qrows: u64, k: u64) -> Vec<Vec<(f64, u64)>> {
+/// Euclidean neighbours for query rows `q0 .. q0+qrows`. A tile of queries reuses each training row.
+priv fn closest_many(t: [f64], cols: u64, q: [f64], q0: u64, qrows: u64, k: u64) -> Vec<Vec<(f64, u64)>> {
     let dist: Vec<f64> = [std.f64.INFINITY for _ in 0..qrows * k]
     let which: Vec<u64> = [0u64 for _ in 0..qrows * k]
     let filled: Vec<u64> = [0u64 for _ in 0..qrows]
     let rows = t.len() / cols
-    let tile: u64 = 16
+    let tile: u64 = 64
     let i0: u64 = 0
     while i0 < qrows {
         let i1 = if i0 + tile < qrows { i0 + tile } else { qrows }
-        for r in 0..rows {
-            let bo = r * cols
-            for i in i0..i1 {
-                let d = squared_at(q, i * cols, t, bo, cols)
-                filled[i] = offer_at(mut dist, mut which, i * k, filled[i], k, d, r)
+        if cols == 20 {
+            for r in 0..rows {
+                let bo = r * 20
+                let t0 = std.simd.f64x4.load_slice(t, bo)
+                let t1 = std.simd.f64x4.load_slice(t, bo + 4)
+                let t2 = std.simd.f64x4.load_slice(t, bo + 8)
+                let t3 = std.simd.f64x4.load_slice(t, bo + 12)
+                let t4 = std.simd.f64x4.load_slice(t, bo + 16)
+                for i in i0..i1 {
+                    let qo = (q0 + i) * 20
+                    let d0 = std.simd.f64x4.sub(std.simd.f64x4.load_slice(q, qo), t0)
+                    let d1 = std.simd.f64x4.sub(std.simd.f64x4.load_slice(q, qo + 4), t1)
+                    let d2 = std.simd.f64x4.sub(std.simd.f64x4.load_slice(q, qo + 8), t2)
+                    let d3 = std.simd.f64x4.sub(std.simd.f64x4.load_slice(q, qo + 12), t3)
+                    let d4 = std.simd.f64x4.sub(std.simd.f64x4.load_slice(q, qo + 16), t4)
+                    let acc = std.simd.f64x4.fma(d0, d0, std.simd.f64x4.splat(0.0))
+                    acc = std.simd.f64x4.fma(d1, d1, acc)
+                    acc = std.simd.f64x4.fma(d2, d2, acc)
+                    acc = std.simd.f64x4.fma(d3, d3, acc)
+                    acc = std.simd.f64x4.fma(d4, d4, acc)
+                    let d = std.simd.f64x4.reduce_add(acc)
+                    if filled[i] == k && d > dist[i * k + k - 1] { continue }
+                    filled[i] = offer_at(mut dist, mut which, i * k, filled[i], k, d, r)
+                }
+            }
+        } else {
+            for r in 0..rows {
+                let bo = r * cols
+                for i in i0..i1 {
+                    let d = squared_at(q, (q0 + i) * cols, t, bo, cols)
+                    if filled[i] == k && d > dist[i * k + k - 1] { continue }
+                    filled[i] = offer_at(mut dist, mut which, i * k, filled[i], k, d, r)
+                }
             }
         }
         i0 = i1
@@ -133,13 +161,13 @@ priv fn closest_many(t: [f64], cols: u64, q: [f64], qrows: u64, k: u64) -> Vec<V
 }
 /// Same Euclidean scan, one tile of queries per worker.
 priv fn closest_many_par(t: [f64], cols: u64, q: [f64], qrows: u64, k: u64) -> Vec<Vec<(f64, u64)>> needs { std.tasks.Tasks } {
-    let tile: u64 = 32
+    let tile: u64 = 64
     let starts: Vec<u64> = []
     let i0: u64 = 0
     while i0 < qrows { starts.push(i0); i0 += tile }
     let parts = std.tasks.par_map(starts, { s =>
         let n = if s + tile < qrows { tile } else { qrows - s }
-        closest_many(t, cols, q[s * cols..(s + n) * cols], n, k)
+        closest_many(t, cols, q, s, n, k)
     })
     let bags: Vec<Vec<(f64, u64)>> = []
     for p in 0..parts.len() {

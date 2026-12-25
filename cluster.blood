@@ -381,8 +381,71 @@ pub fn Projection.inverse_transform(p: Projection, x: arr.Array<f64>) -> arr.Arr
 }
 /// PCA in the space of a kernel: the training rows in the new columns.
 pub fn kernel_pca(x: arr.Array<f64>, n_components: u64, kernel: Kernel) -> arr.Array<f64> fails { Error } {
+    fit_kernel_pca(x, n_components, kernel)?.training()?
+}
+/// Fitted kernel PCA: training rows, the centred kernel's directions, and the centring of that kernel.
+pub struct KernelPca {
+    pub x_fit: arr.Array<f64>,
+    pub kernel: Kernel,
+    pub eigenvalues: Vec<f64>,
+    priv vectors: Vec<f64>,
+    priv signs: Vec<f64>,
+    priv fit_rows: Vec<f64>,
+    priv fit_all: f64,
+}
+pub fn fit_kernel_pca(x: arr.Array<f64>, n_components: u64, kernel: Kernel) -> KernelPca fails { Error } {
     let (n, _) = table(x)?
-    embed(kernel_matrix(x, x, kernel)?.values().to_vec(), n, n_components)?
+    need(n_components > 0 && n_components <= n, "n_components")?
+    let centred = kernel_matrix(x, x, kernel)?.values().to_vec()
+    let side = column_means(centred, n, n)
+    let all = mean_of(side)
+    for i in 0..n * n { centred[i] += all - side[i / n] - side[i % n] }
+    let (values, vectors) = symmetric_eigen(move centred, n)?
+    let signs: Vec<f64> = [turn_of(vectors[c * n..c * n + n]) for c in 0..n_components]
+    KernelPca {
+        x_fit: x.clone(), kernel,
+        eigenvalues: [values[c] for c in 0..n_components],
+        vectors: vectors[0..n_components * n].to_vec(),
+        signs: move signs, fit_rows: move side, fit_all: all,
+    }
+}
+/// Training rows in the new columns, matching the earlier `kernel_pca` embedding.
+pub fn KernelPca.training(m: KernelPca) -> arr.Array<f64> fails { Error } {
+    let n = m.x_fit.shape()[0]
+    let k = m.eigenvalues.len()
+    let out: Vec<f64> = [0.0 for _ in 0..n * k]
+    for c in 0..k {
+        let s = std.f64.max(m.eigenvalues[c], 0.0).sqrt() * m.signs[c]
+        for i in 0..n { out[i * k + c] = m.vectors[c * n + i] * s }
+    }
+    grid(move out, n, k)?
+}
+/// New rows in the same kernel columns. The kernel against the training rows is centred with the
+/// training kernel's row means, then projected onto the stored directions.
+pub fn KernelPca.transform(m: KernelPca, x: arr.Array<f64>) -> arr.Array<f64> fails { Error } {
+    let (rows, _) = table_like(x, m.x_fit.shape()[1])?
+    let n = m.x_fit.shape()[0]
+    let k = m.eigenvalues.len()
+    let kv = kernel_matrix(x, m.x_fit, m.kernel)?.values()
+    let out: Vec<f64> = []
+    for i in 0..rows {
+        let row_mean: f64 = 0.0
+        for j in 0..n { row_mean += kv[i * n + j] }
+        row_mean /= n.to_f64()
+        for c in 0..k {
+            let lam = std.f64.max(m.eigenvalues[c], 0.0)
+            let s: f64 = 0.0
+            if lam > 0.0 {
+                for j in 0..n {
+                    let centred = kv[i * n + j] - m.fit_rows[j] - row_mean + m.fit_all
+                    s += centred * m.vectors[c * n + j]
+                }
+                s = s / lam.sqrt() * m.signs[c]
+            }
+            out.push(s)
+        }
+    }
+    grid(move out, rows, k)?
 }
 /// The strongest directions of a table of similarities, after centring it.
 priv fn embed(move k: Vec<f64>, n: u64, n_components: u64) -> arr.Array<f64> fails { Error } {

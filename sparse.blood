@@ -349,14 +349,21 @@ pub fn SGDRegressor.fit_csr(o: SGDRegressor, x: Csr, y: [f64], sample_weight: Op
     let typw = if o.alpha > 0.0 { (1.0 / o.alpha.sqrt()).sqrt() } else { 0.0 }
     let span = if o.learning_rate == .Optimal { optimal_span(o.alpha, reg_start_slope(o.loss, typw)) } else { 0.0 }
     let pace = o.eta0
+    let best = std.f64.INFINITY
+    let stuck: u64 = 0
     for _ in 0..o.max_iter {
         if o.shuffle is .Some(_) { r.shuffle(mut order_idx) }
+        let epoch_loss: f64 = 0.0
         for idx in order_idx {
             let p = csr_dot(x, idx, w) + b
             let diff = p - y[idx]
             let grad = match o.loss {
-                .SquaredError => sw[idx] * diff,
-                .Huber(eps) => { let a = diff.abs(); if a <= eps { sw[idx] * diff } else { sw[idx] * (if diff > 0.0 { eps } else { -eps }) } }
+                .SquaredError => { epoch_loss += sw[idx] * 0.5 * diff * diff; sw[idx] * diff }
+                .Huber(eps) => {
+                    let a = diff.abs()
+                    if a <= eps { epoch_loss += sw[idx] * 0.5 * diff * diff; sw[idx] * diff }
+                    else { epoch_loss += sw[idx] * eps * (a - 0.5 * eps); sw[idx] * (if diff > 0.0 { eps } else { -eps }) }
+                }
             }
             let eta = step_eta(o.learning_rate, o.eta0, o.power_t, o.alpha, span, t, pace)
             let decay = std.f64.max(0.0, 1.0 - eta * o.alpha)
@@ -364,6 +371,15 @@ pub fn SGDRegressor.fit_csr(o: SGDRegressor, x: Csr, y: [f64], sample_weight: Op
             for p in x.indptr[idx]..x.indptr[idx + 1] { w[x.indices[p]] -= eta * grad * x.data[p] }
             if o.fit_intercept { b -= eta * grad }
             t += 1.0
+        }
+        let mass: f64 = 0.0
+        for s in sw { mass += s }
+        let avg = epoch_loss / mass
+        if avg > best - o.tol { stuck += 1 } else { stuck = 0 }
+        best = std.f64.min(best, avg)
+        if stuck >= 5 {
+            if o.learning_rate == .Adaptive && pace > 1e-6 { pace /= 5.0; stuck = 0 }
+            else { break }
         }
     }
     LinearModel { coef: move w, intercept: b }
