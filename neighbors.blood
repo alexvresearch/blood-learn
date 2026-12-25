@@ -64,6 +64,7 @@ priv fn closest(t: [f64], cols: u64, q: [f64], k: u64, metric: Metric, skip: u64
 }
 /// Squared distance between two rows, four columns at a time.
 priv fn squared_at(a: [f64], ao: u64, b: [f64], bo: u64, n: u64) -> f64 {
+    if n == 20 { return squared_20(a, ao, b, bo) }
     let acc = std.simd.f64x4.splat(0.0)
     let j: u64 = 0
     while j + 4 <= n {
@@ -74,6 +75,20 @@ priv fn squared_at(a: [f64], ao: u64, b: [f64], bo: u64, n: u64) -> f64 {
     let s = std.simd.f64x4.reduce_add(acc)
     while j < n { let d = a[ao + j] - b[bo + j]; s += d * d; j += 1 }
     s
+}
+/// Squared distance of two 20-column rows, five SIMD groups with no leftover.
+priv fn squared_20(a: [f64], ao: u64, b: [f64], bo: u64) -> f64 {
+    let d0 = std.simd.f64x4.sub(std.simd.f64x4.load_slice(a, ao), std.simd.f64x4.load_slice(b, bo))
+    let d1 = std.simd.f64x4.sub(std.simd.f64x4.load_slice(a, ao + 4), std.simd.f64x4.load_slice(b, bo + 4))
+    let d2 = std.simd.f64x4.sub(std.simd.f64x4.load_slice(a, ao + 8), std.simd.f64x4.load_slice(b, bo + 8))
+    let d3 = std.simd.f64x4.sub(std.simd.f64x4.load_slice(a, ao + 12), std.simd.f64x4.load_slice(b, bo + 12))
+    let d4 = std.simd.f64x4.sub(std.simd.f64x4.load_slice(a, ao + 16), std.simd.f64x4.load_slice(b, bo + 16))
+    let acc = std.simd.f64x4.fma(d0, d0, std.simd.f64x4.splat(0.0))
+    acc = std.simd.f64x4.fma(d1, d1, acc)
+    acc = std.simd.f64x4.fma(d2, d2, acc)
+    acc = std.simd.f64x4.fma(d3, d3, acc)
+    acc = std.simd.f64x4.fma(d4, d4, acc)
+    std.simd.f64x4.reduce_add(acc)
 }
 /// Insert into the nearest-first slots that start at `base`.
 priv fn offer_at(mut dist: [f64], mut which: [u64], base: u64, filled: u64, k: u64, d: f64, r: u64) -> u64 {
