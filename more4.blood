@@ -220,7 +220,7 @@ pub fn HistGradientBoostingClassifier.fit(o: HistGradientBoostingClassifier, x: 
     let base: Vec<f64> = if n_out == 1 { [(std.f64.max(share[1], 1e-6) / std.f64.max(share[0], 1e-6)).ln()] } else { [std.f64.max(p, 1e-6).ln() for p in share] }
     let z: Vec<f64> = [base[i % n_out] for i in 0..rows * n_out]
     let all_idx: Vec<u64> = [i for i in 0..rows]
-    let trees: Vec<HistTree> = []
+    let trees: Vec<HistTree> = Vec.with_capacity<HistTree>(o.max_iter * n_out)
     for _ in 0..o.max_iter {
         let p = z.clone()
         if n_out == 1 { p = [sigmoid(v) for v in z] } else { soften(mut p, n_out) }
@@ -231,7 +231,10 @@ pub fn HistGradientBoostingClassifier.fit(o: HistGradientBoostingClassifier, x: 
             let nodes: Vec<HistNode> = []
             let _ = grow_hist(bins, cols, grad, hess, o.max_bins, all_idx, o.max_depth, o.max_leaf_nodes, o.min_samples_leaf, o.l2_regularization, mut nodes)
             let t = HistTree { nodes: move nodes }
-            for i in 0..rows { z[i * n_out + c] += o.learning_rate * hist_leaf(t, bins[i * cols..i * cols + cols]) }
+            for i in 0..rows {
+                let boff = i * cols
+                z[i * n_out + c] += o.learning_rate * hist_leaf(t, bins[boff..boff + cols])
+            }
             trees.push(move t)
         }
     }
@@ -244,10 +247,13 @@ pub fn HistBoostedClassifier.predict_proba(m: HistBoostedClassifier, x: arr.Arra
     let z: Vec<f64> = [m.base[i % n_out] for i in 0..rows * n_out]
     for t in 0..m.trees.len() {
         let c = t % n_out
-        for i in 0..rows { z[i * n_out + c] += m.lr * hist_leaf(m.trees[t], bins[i * cols..i * cols + cols]) }
+        for i in 0..rows {
+            let boff = i * cols
+            z[i * n_out + c] += m.lr * hist_leaf(m.trees[t], bins[boff..boff + cols])
+        }
     }
     if n_out == 1 {
-        let out: Vec<f64> = []
+        let out: Vec<f64> = Vec.with_capacity<f64>(rows * 2)
         for v in z { out.push(sigmoid(-v)); out.push(sigmoid(v)) }
         return grid(move out, rows, 2)?
     }
@@ -271,15 +277,20 @@ pub fn Birch.fit(o: Birch, x: arr.Array<f64>) -> BirchModel fails { Error } {
     let v = x.values()
     let sums: Vec<Vec<f64>> = []
     let counts: Vec<f64> = []
-    let row_sub: Vec<u64> = []
+    let row_sub: Vec<u64> = Vec.with_capacity<u64>(rows)
     let t2 = o.threshold * o.threshold
     for i in 0..rows {
-        let row = v[i * cols..i * cols + cols]
+        let off = i * cols
+        let row = v[off..off + cols]
         let best = NOWHERE
         let best_d = std.f64.INFINITY
         for c in 0..counts.len() {
-            let cent: Vec<f64> = [s / counts[c] for s in sums[c]]
-            let d = squared(row, cent)
+            let inv_c = 1.0 / counts[c]
+            let d: f64 = 0.0
+            for j in 0..cols {
+                let diff = row[j] - sums[c][j] * inv_c
+                d += diff * diff
+            }
             if d < best_d { best_d = d; best = c }
         }
         if best != NOWHERE && best_d <= t2 {
@@ -293,8 +304,11 @@ pub fn Birch.fit(o: Birch, x: arr.Array<f64>) -> BirchModel fails { Error } {
         }
     }
     let ns = counts.len()
-    let centers: Vec<f64> = []
-    for c in 0..ns { for j in 0..cols { centers.push(sums[c][j] / counts[c]) } }
+    let centers: Vec<f64> = Vec.with_capacity<f64>(ns * cols)
+    for c in 0..ns {
+        let inv_c = 1.0 / counts[c]
+        for j in 0..cols { centers.push(sums[c][j] * inv_c) }
+    }
     let c_arr = grid(move centers, ns, cols)?
     let sub_labels: Vec<i64> = if o.n_clusters is .Some(k) {
         if k >= ns { [i.to_i64() for i in 0..ns] }
@@ -318,8 +332,8 @@ pub fn BayesianGaussianMixture.fit(o: BayesianGaussianMixture, x: arr.Array<f64>
     let gm = GaussianMixture { n_components: o.n_components, max_iter: o.max_iter, reg_covar: o.reg_covar, seed: o.seed }.fit(x)?
     let prior = o.weight_concentration_prior
     let n = rows.to_f64()
-    let denom = n + prior * o.n_components.to_f64()
-    let adj_w: Vec<f64> = [(w * n + prior) / denom for w in gm.weights]
+    let inv_denom = 1.0 / (n + prior * o.n_components.to_f64())
+    let adj_w: Vec<f64> = [(w * n + prior) * inv_denom for w in gm.weights]
     Mixture { weights: move adj_w, means: gm.means, covariances: gm.covariances, lower_bound: gm.lower_bound, roots: gm.roots }
 }
 
@@ -340,41 +354,53 @@ pub fn LatentDirichletAllocation.fit(o: LatentDirichletAllocation, x: arr.Array<
     let phi: Vec<f64> = [r.range_f64(0.5, 1.5) for _ in 0..k * vocab]
     let theta: Vec<f64> = [r.range_f64(0.5, 1.5) for _ in 0..docs * k]
     for t in 0..k {
+        let toff = t * vocab
         let s: f64 = 0.0
-        for w in 0..vocab { s += phi[t * vocab + w] }
-        for w in 0..vocab { phi[t * vocab + w] /= s }
+        for w in 0..vocab { s += phi[toff + w] }
+        let inv_s = 1.0 / s
+        for w in 0..vocab { phi[toff + w] *= inv_s }
     }
     for d in 0..docs {
+        let doff = d * k
         let s: f64 = 0.0
-        for t in 0..k { s += theta[d * k + t] }
-        for t in 0..k { theta[d * k + t] /= s }
+        for t in 0..k { s += theta[doff + t] }
+        let inv_s = 1.0 / s
+        for t in 0..k { theta[doff + t] *= inv_s }
     }
     for _ in 0..o.max_iter {
         let new_phi: Vec<f64> = [o.topic_word_prior for _ in 0..k * vocab]
         let new_theta: Vec<f64> = [o.doc_topic_prior for _ in 0..docs * k]
         for d in 0..docs {
+            let dvoff = d * vocab
+            let dkoff = d * k
             for w in 0..vocab {
-                let cnt = v[d * vocab + w]
+                let cnt = v[dvoff + w]
                 if cnt == 0.0 { continue }
                 let norm: f64 = 0.0
-                for t in 0..k { norm += theta[d * k + t] * phi[t * vocab + w] }
+                for t in 0..k { norm += theta[dkoff + t] * phi[t * vocab + w] }
                 if norm <= 0.0 { continue }
+                let scale = cnt / norm
                 for t in 0..k {
-                    let frac = cnt * (theta[d * k + t] * phi[t * vocab + w]) / norm
-                    new_theta[d * k + t] += frac
-                    new_phi[t * vocab + w] += frac
+                    let toff = t * vocab + w
+                    let frac = scale * theta[dkoff + t] * phi[toff]
+                    new_theta[dkoff + t] += frac
+                    new_phi[toff] += frac
                 }
             }
         }
         for t in 0..k {
+            let toff = t * vocab
             let s: f64 = 0.0
-            for w in 0..vocab { s += new_phi[t * vocab + w] }
-            for w in 0..vocab { phi[t * vocab + w] = new_phi[t * vocab + w] / s }
+            for w in 0..vocab { s += new_phi[toff + w] }
+            let inv_s = 1.0 / s
+            for w in 0..vocab { phi[toff + w] = new_phi[toff + w] * inv_s }
         }
         for d in 0..docs {
+            let doff = d * k
             let s: f64 = 0.0
-            for t in 0..k { s += new_theta[d * k + t] }
-            for t in 0..k { theta[d * k + t] = new_theta[d * k + t] / s }
+            for t in 0..k { s += new_theta[doff + t] }
+            let inv_s = 1.0 / s
+            for t in 0..k { theta[doff + t] = new_theta[doff + t] * inv_s }
         }
     }
     LdaModel { components: grid(phi.clone(), k, vocab)?, topic_word: grid(move phi, k, vocab)?, doc_prior: o.doc_topic_prior }
@@ -389,17 +415,21 @@ pub fn LdaModel.transform(m: LdaModel, x: arr.Array<f64>) -> arr.Array<f64> fail
     for _ in 0u64..20 {
         let next: Vec<f64> = [m.doc_prior for _ in 0..docs * k]
         for d in 0..docs {
+            let dvoff = d * vocab
+            let dkoff = d * k
             for w in 0..vocab {
-                let cnt = v[d * vocab + w]
+                let cnt = v[dvoff + w]
                 if cnt == 0.0 { continue }
                 let norm: f64 = 0.0
-                for t in 0..k { norm += theta[d * k + t] * phi[t * vocab + w] }
+                for t in 0..k { norm += theta[dkoff + t] * phi[t * vocab + w] }
                 if norm <= 0.0 { continue }
-                for t in 0..k { next[d * k + t] += cnt * theta[d * k + t] * phi[t * vocab + w] / norm }
+                let scale = cnt / norm
+                for t in 0..k { next[dkoff + t] += scale * theta[dkoff + t] * phi[t * vocab + w] }
             }
             let s: f64 = 0.0
-            for t in 0..k { s += next[d * k + t] }
-            for t in 0..k { theta[d * k + t] = next[d * k + t] / s }
+            for t in 0..k { s += next[dkoff + t] }
+            let inv_s = 1.0 / s
+            for t in 0..k { theta[dkoff + t] = next[dkoff + t] * inv_s }
         }
     }
     grid(move theta, docs, k)?
@@ -419,46 +449,78 @@ pub fn NeighborhoodComponentsAnalysis.fit(o: NeighborhoodComponentsAnalysis, x: 
     need(k >= 1 && k <= d, "n_components")?
     let xv = x.values()
     // Initialize with top-k identity rows.
-    let a: Vec<f64> = [if i / d == i % d { 1.0 } else { 0.0 } for i in 0..k * d]
+    let a: Vec<f64> = Vec.filled(k * d, 0.0)
+    for r in 0..k { a[r * d + r] = 1.0 }
+    let step = o.lr / n.to_f64()
+    let dx: Vec<f64> = Vec.filled(d, 0.0)
+    let adx: Vec<f64> = Vec.filled(k, 0.0)
     for _ in 0..o.max_iter {
         let z: Vec<f64> = [0.0 for _ in 0..n * k]
-        for i in 0..n { for c in 0..k { for j in 0..d { z[i * k + c] += a[c * d + j] * xv[i * d + j] } } }
+        for i in 0..n {
+            let id = i * d
+            let ik = i * k
+            for c in 0..k {
+                let cd = c * d
+                let acc: f64 = 0.0
+                for j in 0..d { acc += a[cd + j] * xv[id + j] }
+                z[ik + c] = acc
+            }
+        }
         let p: Vec<f64> = [0.0 for _ in 0..n * n]
         let pi: Vec<f64> = [0.0 for _ in 0..n]
         for i in 0..n {
+            let in_row = i * n
+            let ik = i * k
             let max_v = -std.f64.INFINITY
             for j in 0..n {
                 if j == i { continue }
-                let s = -squared(z[i * k..i * k + k], z[j * k..j * k + k])
-                p[i * n + j] = s
+                let jk = j * k
+                let s = -squared(z[ik..ik + k], z[jk..jk + k])
+                p[in_row + j] = s
                 max_v = std.f64.max(max_v, s)
             }
             let sum_e: f64 = 0.0
             for j in 0..n {
                 if j == i { continue }
-                let e = (p[i * n + j] - max_v).exp()
-                p[i * n + j] = e
+                let e = (p[in_row + j] - max_v).exp()
+                p[in_row + j] = e
                 sum_e += e
             }
+            let inv_sum_e = 1.0 / std.f64.max(sum_e, 1e-30)
+            let yi = y[i]
             for j in 0..n {
                 if j == i { continue }
-                p[i * n + j] /= std.f64.max(sum_e, 1e-30)
-                if y[j] == y[i] { pi[i] += p[i * n + j] }
+                let pij = p[in_row + j] * inv_sum_e
+                p[in_row + j] = pij
+                if y[j] == yi { pi[i] += pij }
             }
         }
         // Gradient wrt A: 2 A sum_i (p_i sum_k p_ik x_ik x_ik^T - sum_{j: y_j=y_i} p_ij x_ij x_ij^T).
         let grad: Vec<f64> = [0.0 for _ in 0..k * d]
         for i in 0..n {
+            let in_row = i * n
+            let id = i * d
+            let yi = y[i]
+            let pii = pi[i]
             for j in 0..n {
                 if j == i { continue }
-                let wt = p[i * n + j] * (pi[i] - (if y[j] == y[i] { 1.0 } else { 0.0 }))
+                let wt = p[in_row + j] * (pii - (if y[j] == yi { 1.0 } else { 0.0 }))
                 if wt.abs() < 1e-15 { continue }
-                let dx: Vec<f64> = [xv[i * d + c] - xv[j * d + c] for c in 0..d]
-                let adx: Vec<f64> = [dot(a[r * d..r * d + d], dx) for r in 0..k]
-                for r in 0..k { for c in 0..d { grad[r * d + c] += 2.0 * wt * adx[r] * dx[c] } }
+                let jd = j * d
+                for c in 0..d { dx[c] = xv[id + c] - xv[jd + c] }
+                for r in 0..k {
+                    let rd = r * d
+                    adx[r] = dot(a[rd..rd + d], dx)
+                }
+                let two_wt = 2.0 * wt
+                for r in 0..k {
+                    let rd = r * d
+                    let w_adx = two_wt * adx[r]
+                    for c in 0..d { grad[rd + c] += w_adx * dx[c] }
+                }
             }
         }
-        for i in 0..k * d { a[i] += o.lr * grad[i] / n.to_f64() }
+        for i in 0..k * d { a[i] += step * grad[i] }
     }
     NcaModel { components: grid(move a, k, d)? }
 }
@@ -469,7 +531,14 @@ pub fn NcaModel.transform(m: NcaModel, x: arr.Array<f64>) -> arr.Array<f64> fail
     let xv = x.values()
     let av = m.components.values()
     let out: Vec<f64> = [0.0 for _ in 0..n * k]
-    for i in 0..n { for c in 0..k { out[i * k + c] = dot(av[c * d..c * d + d], xv[i * d..i * d + d]) } }
+    for i in 0..n {
+        let ik = i * k
+        let id = i * d
+        for c in 0..k {
+            let cd = c * d
+            out[ik + c] = dot(av[cd..cd + d], xv[id..id + d])
+        }
+    }
     grid(move out, n, k)?
 }
 
