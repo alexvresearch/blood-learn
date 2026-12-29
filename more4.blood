@@ -9,7 +9,7 @@ namespace learn
 
 priv struct BinPlan { cuts: Vec<Vec<f64>>, max_bins: u64 }
 priv fn fit_bins(v: [f64], rows: u64, cols: u64, max_bins: u64) -> BinPlan {
-    let cuts: Vec<Vec<f64>> = []
+    let cuts: Vec<Vec<f64>> = Vec.with_capacity<Vec<f64>>(cols)
     for j in 0..cols {
         let col = sorted(nums([v[i * cols + j] for i in 0..rows]))
         let u: Vec<f64> = []
@@ -35,7 +35,10 @@ priv fn bin_of(cuts: [f64], x: f64) -> u64 {
 }
 priv fn bin_matrix(plan: BinPlan, v: [f64], rows: u64, cols: u64) -> Vec<u64> {
     let out: Vec<u64> = Vec.with_capacity<u64>(rows * cols)
-    for i in 0..rows { for j in 0..cols { out.push(bin_of(plan.cuts[j], v[i * cols + j])) } }
+    for i in 0..rows {
+        let off = i * cols
+        for j in 0..cols { out.push(bin_of(plan.cuts[j], v[off + j])) }
+    }
     move out
 }
 
@@ -167,7 +170,7 @@ pub fn HistGradientBoostingRegressor.fit(o: HistGradientBoostingRegressor, x: ar
     let base = wy / mass
     let pred: Vec<f64> = [base for _ in 0..rows]
     let all_idx: Vec<u64> = [i for i in 0..rows]
-    let trees: Vec<HistTree> = []
+    let trees: Vec<HistTree> = Vec.with_capacity<HistTree>(o.max_iter)
     for _ in 0..o.max_iter {
         let grad: Vec<f64> = [sw[i] * (pred[i] - y[i]) for i in 0..rows]
         let hess: Vec<f64> = [sw[i] for i in 0..rows]
