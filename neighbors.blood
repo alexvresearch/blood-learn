@@ -552,8 +552,9 @@ pub fn BernoulliNB.fit(o: BernoulliNB, x: arr.Array<f64>, y: [i64], sample_weigh
     let start: Vec<f64> = [(mass[c] / total).ln() for c in 0..k]
     for c in 0..k { for j in 0..n {
         let p = (s[c * n + j] + o.alpha) / (mass[c] + 2.0 * o.alpha)
-        w.push(p.ln() - (1.0 - p).ln())
-        start[c] += (1.0 - p).ln()
+        let l1p = (-p).log1p()
+        w.push(p.ln() - l1p)
+        start[c] += l1p
     } }
     BernoulliModel { model: ScoreClassifier { classes: move classes, kind: .Linear { weight: move w, start: move start }, cols: n } }
 }
