@@ -267,7 +267,7 @@ priv fn beta_below(a: f64, b: f64, x: f64) -> f64 {
     if x <= 0.0 { return 0.0 }
     if x >= 1.0 { return 1.0 }
     if x > (a + 1.0) / (a + b + 2.0) { return 1.0 - beta_below(b, a, 1.0 - x) }
-    let front = (log_gamma(a + b) - log_gamma(a) - log_gamma(b) + a * x.ln() + b * (1.0 - x).ln()).exp() / a
+    let front = (log_gamma(a + b) - log_gamma(a) - log_gamma(b) + a * x.ln() + b * (-x).log1p()).exp() / a
     let c: f64 = 1.0
     let d = 1.0 / (1.0 - (a + b) * x / (a + 1.0))
     let h = d

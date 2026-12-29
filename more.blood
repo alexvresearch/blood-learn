@@ -534,7 +534,7 @@ pub fn AdaBoostRegressor.fit(o: AdaBoostRegressor, x: arr.Array<f64>, y: [f64], 
         let scaled: Vec<f64> = [match o.loss {
             .Linear => e / max_err,
             .Square => (e / max_err) * (e / max_err),
-            .Exponential => 1.0 - (-(e / max_err)).exp(),
+            .Exponential => -(-(e / max_err)).expm1(),
         } for e in errs]
         let avg_err: f64 = 0.0
         for i in 0..rows { avg_err += w[i] * scaled[i] }
