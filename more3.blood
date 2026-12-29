@@ -254,8 +254,16 @@ pub fn stacking_classify<E>(
         let bc = base_oof[b].shape()[1]
         let bv = base_oof[b].values()
         let tv = base_test[b].values()
-        for i in 0..rows { for c in 0..bc { oof[i * width + col_off + c] = bv[i * bc + c] } }
-        for i in 0..qrows { for c in 0..bc { test_meta[i * width + col_off + c] = tv[i * bc + c] } }
+        for i in 0..rows {
+            let dst = i * width + col_off
+            let src = i * bc
+            for c in 0..bc { oof[dst + c] = bv[src + c] }
+        }
+        for i in 0..qrows {
+            let dst = i * width + col_off
+            let src = i * bc
+            for c in 0..bc { test_meta[dst + c] = tv[src + c] }
+        }
         col_off += bc
     }
     meta_fit_predict(grid(move oof, rows, width)?, y, grid(move test_meta, qrows, width)?)?
@@ -284,8 +292,9 @@ pub fn self_training_classify<E>(
         let k = classes.len()
         let added: u64 = 0
         for i in 0..unlab.len() {
-            let best_c = argmax(pv[i * k..i * k + k])
-            if pv[i * k + best_c] >= threshold {
+            let off = i * k
+            let best_c = argmax(pv[off..off + k])
+            if pv[off + best_c] >= threshold {
                 cur_y[unlab[i]] = classes[best_c]
                 labeled.push(unlab[i])
                 added += 1
@@ -319,8 +328,8 @@ pub fn rfecv<E>(
     score: (arr.Array<f64>, [f64], arr.Array<f64>, [f64]) -> f64 fails E,
 ) -> (Vec<u64>, Vec<f64>) fails { Error, E } {
     let (_, cols) = table(x)?
-    let scores: Vec<f64> = []
-    let subsets: Vec<Vec<u64>> = []
+    let scores: Vec<f64> = Vec.with_capacity<f64>(cols)
+    let subsets: Vec<Vec<u64>> = Vec.with_capacity<Vec<u64>>(cols)
     for k in 1..cols + 1 {
         let ranks = rfe<E>(x, k, { s => weight(s, y)? }, 1)?
         let kept: Vec<u64> = [j for j in 0..cols if ranks[j] == 1]
@@ -346,7 +355,7 @@ pub fn randomized_search_cv<P, T: arr.Elem + std.Copy, E>(
     let order_idx = [i for i in 0..grid.len()]
     r.shuffle(mut order_idx)
     let picked: Vec<u64> = order_idx[0..draw].to_vec()
-    let out: Vec<f64> = []
+    let out: Vec<f64> = Vec.with_capacity<f64>(draw)
     for idx in picked {
         out.push(mean_of(cross_val_score(x, y, folds) { a, b, c, d => score(grid[idx], a, b, c, d)? }?))
     }
@@ -366,11 +375,12 @@ pub fn HashingVectorizer.transform(o: HashingVectorizer, texts: [str]) -> arr.Ar
     let k = o.n_features
     let out: Vec<f64> = [0.0 for _ in 0..texts.len() * k]
     for i in 0..texts.len() {
+        let row = i * k
         for w in grams(cv, texts[i]) {
             let h = fnv1a_hash(w)
             let col = h % k
             let sign = if o.alternate_sign && (h >> 63) == 1 { -1.0 } else { 1.0 }
-            out[i * k + col] += sign
+            out[row + col] += sign
         }
     }
     let x = grid(move out, texts.len(), k)?
@@ -400,14 +410,19 @@ pub fn FittedCountSketch.transform(m: FittedCountSketch, x: arr.Array<f64>) -> a
     let g_scale = m.o.gamma.sqrt()
     let c_scale = m.o.coef0.abs().sqrt()
     let out: Vec<f64> = [1.0 for _ in 0..rows * k]
+    let sketch: Vec<f64> = [0.0 for _ in 0..k]
     for i in 0..rows {
+        let irow = i * cols
+        let orow = i * k
         for deg in 0..m.o.degree {
-            let sketch: Vec<f64> = [0.0 for _ in 0..k]
+            for j in 0..k { sketch[j] = 0.0 }
+            let mh = m.h[deg].view_of()
+            let ms = m.s[deg].view_of()
             for c in 0..cols {
-                sketch[m.h[deg][c]] += m.s[deg][c] * g_scale * xv[i * cols + c]
+                sketch[mh[c]] += ms[c] * g_scale * xv[irow + c]
             }
-            if has_c { sketch[m.h[deg][cols]] += m.s[deg][cols] * c_scale }
-            for j in 0..k { out[i * k + j] *= sketch[j] }
+            if has_c { sketch[mh[cols]] += ms[cols] * c_scale }
+            for j in 0..k { out[orow + j] *= sketch[j] }
         }
     }
     grid(move out, rows, k)?
@@ -424,9 +439,10 @@ pub fn KNeighborsTransformer.fit_transform(o: KNeighborsTransformer, x: arr.Arra
     let d = d_arr.values()
     let out: Vec<f64> = [0.0 for _ in 0..n * n]
     for i in 0..n {
+        let row = i * n
         let ord = [j for j in 0..n]
-        std.slice.sort_by(mut ord) { a, b => order(d[i * n + a], d[i * n + b]).then(a.cmp(b)) }
-        for t in 0..o.n_neighbors { let j = ord[t]; out[i * n + j] = d[i * n + j] }
+        std.slice.sort_by(mut ord) { a, b => order(d[row + a], d[row + b]).then(a.cmp(b)) }
+        for t in 0..o.n_neighbors { let j = ord[t]; out[row + j] = d[row + j] }
     }
     grid(move out, n, n)?
 }
@@ -451,7 +467,10 @@ pub fn FeatureAgglomeration.fit(o: FeatureAgglomeration, x: arr.Array<f64>) -> F
     let (rows, cols) = table(x)?
     need(o.n_clusters >= 1 && o.n_clusters <= cols, "n_clusters")?
     let xv = x.values()
-    let xt: Vec<f64> = [xv[(i % rows) * cols + i / rows] for i in 0..rows * cols]
+    let xt: Vec<f64> = Vec.with_capacity<f64>(rows * cols)
+    for c in 0..cols {
+        for r in 0..rows { xt.push(xv[r * cols + c]) }
+    }
     let labels = AgglomerativeClustering { n_clusters: o.n_clusters }.fit_predict(grid(move xt, cols, rows)?)?
     FittedAgglomeration { labels: move labels, n_clusters: o.n_clusters }
 }
