@@ -192,7 +192,8 @@ pub fn IsolationForest.fit(o: IsolationForest, x: arr.Array<f64>, sample_weight:
     // Random answers keep every node mixed, so that only depth and size stop the cuts.
     let noise: Vec<f64> = [r.range_f64(-1.0, 1.0) for _ in 0..rows]
     let lim = Limits { depth: m.to_f64().log2().ceil().to_u64(), split: 2, leaf: 1, features: 1, gain: 0.0, random_cuts: true }
-    let trees: Vec<Tree> = []
+    let xv = x.values()
+    let trees: Vec<Tree> = Vec.with_capacity<Tree>(o.n_estimators)
     let mass: f64 = 0.0
     for t in sw { mass += t }
     for _ in 0..o.n_estimators {
@@ -202,6 +203,7 @@ pub fn IsolationForest.fit(o: IsolationForest, x: arr.Array<f64>, sample_weight:
             r.shuffle(mut line)
             line.truncate(m)
         } else {
+            line = Vec.with_capacity<u64>(m)
             for _ in 0..m {
                 let pick = r.range_f64(0.0, mass)
                 let seen: f64 = 0.0
@@ -210,7 +212,7 @@ pub fn IsolationForest.fit(o: IsolationForest, x: arr.Array<f64>, sample_weight:
                 line.push(chosen)
             }
         }
-        trees.push(grow(x.values(), cols, noise, ones, move line, 3, .None, lim, mut r))
+        trees.push(grow(xv, cols, noise, ones, move line, 3, .None, lim, mut r))
     }
     IsolationModel { trees: move trees, size: usual_depth(m.to_f64()) }
 }
@@ -219,16 +221,19 @@ priv fn usual_depth(n: f64) -> f64 { if n <= 1.0 { 0.0 } else if n <= 2.0 { 1.0 
 /// From 0 to -1, lowest for outliers. Below -0.5 counts as one.
 pub fn IsolationModel.score_samples(m: IsolationModel, x: arr.Array<f64>) -> Vec<f64> fails { Error } {
     let (rows, cols) = table_like(x, m.trees[0].cols)?
-    let out: Vec<f64> = []
+    let xv = x.values()
+    let inv_denom = -1.0 / (m.trees.len().to_f64() * m.size)
+    let out: Vec<f64> = Vec.with_capacity<f64>(rows)
     for i in 0..rows {
-        let row = x.values()[i * cols..i * cols + cols]
+        let off = i * cols
+        let row = xv[off..off + cols]
         let s: f64 = 0.0
         for t in m.trees {
             let at: u64 = 0
             while t.nodes[at].left != NOWHERE { let n = t.nodes[at]; at = if row[n.feature] <= n.cut { n.left } else { n.right }; s += 1.0 }
             s += usual_depth(t.nodes[at].size)
         }
-        out.push(-(2.0f64.pow(-s / m.trees.len().to_f64() / m.size)))
+        out.push(-(2.0f64.pow(s * inv_denom)))
     }
     move out
 }
@@ -245,8 +250,11 @@ pub fn make_blobs(n_samples: u64 = 100, n_features: u64 = 2, centers: u64 = 3, c
     let c: Vec<f64> = [r.range_f64(-10.0, 10.0) for _ in 0..centers * n_features]
     let line = [i for i in 0..n_samples]
     r.shuffle(mut line)
-    let v: Vec<f64> = []
-    for i in line { for j in 0..n_features { v.push(c[i % centers * n_features + j] + cluster_std * normal(mut r)) } }
+    let v: Vec<f64> = Vec.with_capacity<f64>(n_samples * n_features)
+    for i in line {
+        let crow = (i % centers) * n_features
+        for j in 0..n_features { v.push(c[crow + j] + cluster_std * normal(mut r)) }
+    }
     (grid(move v, n_samples, n_features)?, [(i % centers).to_i64() for i in line])
 }
 /// Two half circles that hook into each other.
@@ -259,7 +267,7 @@ priv fn curves(n: u64, noise: f64, seed: u64, moons: bool, factor: f64) -> (arr.
     let half = n / 2
     let line = [i for i in 0..n]
     r.shuffle(mut line)
-    let v: Vec<f64> = []
+    let v: Vec<f64> = Vec.with_capacity<f64>(n * 2)
     for i in line {
         let inner = i >= half
         let k = if inner { i - half } else { i }.to_f64()
