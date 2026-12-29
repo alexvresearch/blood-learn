@@ -84,7 +84,14 @@ pub fn precision_recall_fscore(want: [i64], got: [i64], average: Average = .Bina
     let hit: Vec<f64> = [t[c * k + c] for c in 0..k]
     let real: Vec<f64> = [0.0 for _ in 0..k]
     let said: Vec<f64> = [0.0 for _ in 0..k]
-    for i in 0..k * k { real[i / k] += t[i]; said[i % k] += t[i] }
+    for r in 0..k {
+        let base = r * k
+        for c in 0..k {
+            let val = t[base + c]
+            real[r] += val
+            said[c] += val
+        }
+    }
     match average {
         .Micro => { let h: f64 = 0.0; for x in hit { h += x }; let n = want.len().to_f64(); return three(h, n, n, beta) }
         .Binary(label) => {
