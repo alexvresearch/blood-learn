@@ -154,8 +154,16 @@ pub fn AgglomerativeClustering.fit_predict(o: AgglomerativeClustering, x: arr.Ar
     need(o.n_clusters > 0 && o.n_clusters <= n, "n_clusters")?
     let v = x.values()
     let ward = o.linkage == .Ward
-    let d: Vec<f64> = Vec.with_capacity<f64>(n * n)
-    for i in 0..n { for j in 0..n { let s = squared(v[i * cols..i * cols + cols], v[j * cols..j * cols + cols]); d.push(if ward { s } else { s.sqrt() }) } }
+    let d: Vec<f64> = Vec.filled(n * n, 0.0)
+    for i in 0..n {
+        let ri = v[i * cols..i * cols + cols]
+        for j in i + 1..n {
+            let s = squared(ri, v[j * cols..j * cols + cols])
+            let dist = if ward { s } else { s.sqrt() }
+            d[i * n + j] = dist
+            d[j * n + i] = dist
+        }
+    }
     let size: Vec<f64> = [1.0 for _ in 0..n]
     let home = [i for i in 0..n]
     let near = [i for i in 0..n]
