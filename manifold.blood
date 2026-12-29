@@ -108,22 +108,27 @@ pub fn MDS.fit_transform(o: MDS, x: arr.Array<f64>) -> MdsResult fails { Error }
             }
         }
         // Guttman transform: Z_new = (1 / n) * B(Z) * Z.
+        let inv_n = 1.0 / n.to_f64()
         let next: Vec<f64> = [0.0 for _ in 0..n * m]
         for i in 0..n {
             let diag: f64 = 0.0
+            let ci = i * n
+            let bi = i * m
             for j in 0..n {
                 if j == i { continue }
-                let ratio = if cur[i * n + j] > 1e-12 { want[i * n + j] / cur[i * n + j] } else { 0.0 }
+                let cij = cur[ci + j]
+                let ratio = if cij > 1e-12 { want[ci + j] / cij } else { 0.0 }
                 diag += ratio
-                for c in 0..m { next[i * m + c] -= ratio * z[j * m + c] }
+                let bj = j * m
+                for c in 0..m { next[bi + c] -= ratio * z[bj + c] }
             }
-            for c in 0..m { next[i * m + c] = (next[i * m + c] + diag * z[i * m + c]) / n.to_f64() }
+            for c in 0..m { next[bi + c] = (next[bi + c] + diag * z[bi + c]) * inv_n }
         }
         // Center embedding at the origin.
         for c in 0..m {
             let mu: f64 = 0.0
             for i in 0..n { mu += next[i * m + c] }
-            mu /= n.to_f64()
+            mu *= inv_n
             for i in 0..n { next[i * m + c] -= mu }
         }
         z = move next

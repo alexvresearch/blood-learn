@@ -25,7 +25,12 @@ priv fn centre(x: arr.Array<f64>, y: [f64], fit_intercept: bool) -> Centred fail
     let v = x.values()
     let means: Vec<f64> = if fit_intercept { column_means(v, rows, cols) } else { [0.0 for _ in 0..cols] }
     let y_mean = if fit_intercept { mean_of(y) } else { 0.0 }
-    Centred { a: [v[i] - means[i % cols] for i in 0..v.len()], b: [t - y_mean for t in y], means: move means, y_mean, rows, cols }
+    let a: Vec<f64> = Vec.with_capacity<f64>(v.len())
+    for i in 0..rows {
+        let base = i * cols
+        for j in 0..cols { a.push(v[base + j] - means[j]) }
+    }
+    Centred { a: move a, b: [t - y_mean for t in y], means: move means, y_mean, rows, cols }
 }
 /// Weighted means, then each centred row scaled by the square root of its weight.
 priv fn centre_weighted(x: arr.Array<f64>, y: [f64], fit_intercept: bool, sw: [f64]) -> Centred fails { Error } {
@@ -40,16 +45,20 @@ priv fn centre_weighted(x: arr.Array<f64>, y: [f64], fit_intercept: bool, sw: [f
     if fit_intercept {
         for i in 0..rows {
             y_mean += sw[i] * y[i]
-            for j in 0..cols { means[j] += sw[i] * v[i * cols + j] }
+            let base = i * cols
+            let wi = sw[i]
+            for j in 0..cols { means[j] += wi * v[base + j] }
         }
-        for j in 0..cols { means[j] = means[j] / mass }
-        y_mean = y_mean / mass
+        let inv_m = 1.0 / mass
+        for j in 0..cols { means[j] *= inv_m }
+        y_mean *= inv_m
     }
-    let a: Vec<f64> = []
-    let b: Vec<f64> = []
+    let a: Vec<f64> = Vec.with_capacity<f64>(rows * cols)
+    let b: Vec<f64> = Vec.with_capacity<f64>(rows)
     for i in 0..rows {
         let s = sw[i].sqrt()
-        for j in 0..cols { a.push(s * (v[i * cols + j] - means[j])) }
+        let base = i * cols
+        for j in 0..cols { a.push(s * (v[base + j] - means[j])) }
         b.push(s * (y[i] - y_mean))
     }
     Centred { a: move a, b: move b, means: move means, y_mean, rows, cols }
@@ -127,8 +136,13 @@ priv fn gram(c: Centred, extra: f64) -> Vec<f64> {
 }
 /// `a^T b`
 priv fn pull(c: Centred) -> Vec<f64> {
-    let out: Vec<f64> = [0.0 for _ in 0..c.cols]
-    for i in 0..c.rows { for j in 0..c.cols { out[j] += c.a[i * c.cols + j] * c.b[i] } }
+    let cols = c.cols
+    let out: Vec<f64> = [0.0 for _ in 0..cols]
+    for i in 0..c.rows {
+        let base = i * cols
+        let bi = c.b[i]
+        for j in 0..cols { out[j] += c.a[base + j] * bi }
+    }
     move out
 }
 
