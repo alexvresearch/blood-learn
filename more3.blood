@@ -90,7 +90,9 @@ pub fn NuSVC.fit(o: NuSVC, x: arr.Array<f64>, y: [i64], sample_weight: Option<Ve
                 let j = if use_pos { jp } else { jneg }
                 let li = line[i]
                 let lj = line[j]
-                let bend = q[li * rows + li] + q[lj * rows + lj] - 2.0 * q[li * rows + lj]
+                let li_row = li * rows
+                let lj_row = lj * rows
+                let bend = q[li_row + li] + q[lj_row + lj] - 2.0 * q[li_row + lj]
                 let denom = if bend > 0.0 { bend } else { 1e-12 }
                 let wi = w[i]
                 let wj = w[j]
@@ -100,11 +102,12 @@ pub fn NuSVC.fit(o: NuSVC, x: arr.Array<f64>, y: [i64], sample_weight: Option<Ve
                 if use_pos { w[i] = wi + d; w[j] = wj - d } else { w[i] = wi - d; w[j] = wj + d }
                 let di = s[i] * (w[i] - wi)
                 let dj = s[j] * (w[j] - wj)
-                for t in 0..n { g[t] += s[t] * (q[li * rows + line[t]] * di + q[lj * rows + line[t]] * dj) }
+                for t in 0..n { g[t] += s[t] * (q[li_row + line[t]] * di + q[lj_row + line[t]] * dj) }
             }
             let scale = if rho.abs() > 1e-12 { rho } else { 1.0 }
+            let inv_scale = 1.0 / scale
             let used = [i for i in 0..n if w[i] > 0.0]
-            duels.push(Duel { rows: [line[i] for i in used], pull: [s[i] * w[i] / scale for i in used], offset: offset / scale })
+            duels.push(Duel { rows: [line[i] for i in used], pull: [s[i] * w[i] * inv_scale for i in used], offset: offset * inv_scale })
         }
     }
     SvcModel { classes: move classes, x: x.clone(), kernel, duels: move duels }
@@ -134,13 +137,21 @@ pub fn classifier_chain<E>(
         for i in 0..qrows { out[i * yc + j] = pred[i] }
         if j + 1 < yc {
             let cur_c = cols + j
-            let nx: Vec<f64> = []
+            let nx: Vec<f64> = Vec.with_capacity<f64>(rows * (cur_c + 1))
             let xv = x_aug.values()
-            for i in 0..rows { for c in 0..cur_c { nx.push(xv[i * cur_c + c]) }; nx.push(target[i].to_f64()) }
+            for i in 0..rows {
+                let off = i * cur_c
+                for c in 0..cur_c { nx.push(xv[off + c]) }
+                nx.push(target[i].to_f64())
+            }
             x_aug = grid(move nx, rows, cur_c + 1)?
-            let nq: Vec<f64> = []
+            let nq: Vec<f64> = Vec.with_capacity<f64>(qrows * (cur_c + 1))
             let qv = q_aug.values()
-            for i in 0..qrows { for c in 0..cur_c { nq.push(qv[i * cur_c + c]) }; nq.push(pred[i].to_f64()) }
+            for i in 0..qrows {
+                let off = i * cur_c
+                for c in 0..cur_c { nq.push(qv[off + c]) }
+                nq.push(pred[i].to_f64())
+            }
             q_aug = grid(move nq, qrows, cur_c + 1)?
         }
     }
@@ -162,7 +173,7 @@ pub fn output_code_classify<E>(
     let n_bits = std.num.max((k.to_f64() * code_size).ceil().to_u64(), 1)
     let r = std.rand.seeded(seed)
     let codebook: Vec<f64> = [if r.range_f64(0.0, 1.0) < 0.5 { -1.0 } else { 1.0 } for _ in 0..k * n_bits]
-    let preds: Vec<Vec<f64>> = []
+    let preds: Vec<Vec<f64>> = Vec.with_capacity<Vec<f64>>(n_bits)
     for b in 0..n_bits {
         let bin_y: Vec<i64> = [if codebook[codes[i] * n_bits + b] > 0.0 { 1 } else { 0 } for i in 0..rows]
         let uniq = classes_of(bin_y).0.len()
@@ -175,14 +186,15 @@ pub fn output_code_classify<E>(
             preds.push(move s)
         }
     }
-    let out: Vec<i64> = []
+    let out: Vec<i64> = Vec.with_capacity<i64>(qrows)
     for i in 0..qrows {
         let best_c: u64 = 0
         let best_d = std.f64.INFINITY
         for c in 0..k {
+            let coff = c * n_bits
             let d: f64 = 0.0
             for b in 0..n_bits {
-                let diff = codebook[c * n_bits + b] - preds[b][i]
+                let diff = codebook[coff + b] - preds[b][i]
                 d += diff * diff
             }
             if d < best_d { best_d = d; best_c = c }
