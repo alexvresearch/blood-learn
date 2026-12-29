@@ -172,7 +172,11 @@ priv fn walk(c: Centred, lasso: bool, stop: f64, steps: u64) -> Path fails { Err
             on.push(b)
         }
         let k = on.len()
-        let part: Vec<f64> = [g[on[i / k] * n + on[i % k]] for i in 0..k * k]
+        let part: Vec<f64> = Vec.with_capacity<f64>(k * k)
+        for r in 0..k {
+            let row = on[r] * n
+            for c in 0..k { part.push(g[row + on[c]]) }
+        }
         let signs: Vec<f64> = [if left[j] < 0.0 { -1.0 } else { 1.0 } for j in on]
         let way = solve_spd(move part, k, move signs)?
         let step = high
