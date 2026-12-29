@@ -19,13 +19,20 @@ priv fn bend(z: f64, a: Activation) -> f64 { match a { .Identity => z, .Logistic
 priv fn slope_at(o: f64, a: Activation) -> f64 { match a { .Identity => 1.0, .Logistic => o * (1.0 - o), .Tanh => 1.0 - o * o, .Relu => if o > 0.0 { 1.0 } else { 0.0 } } }
 /// The output of every layer for one row; the last is without activation.
 priv fn through(net: Net, row: [f64]) -> Vec<Vec<f64>> {
-    let out: Vec<Vec<f64>> = [row.to_vec()]
+    let out: Vec<Vec<f64>> = Vec.with_capacity<Vec<f64>>(net.w.len() + 1)
+    out.push(row.to_vec())
     for l in 0..net.w.len() {
         let n = net.sizes[l]
+        let m = net.sizes[l + 1]
+        let stride = n + 1
         let w = net.w[l][0..net.w[l].len()]
         let last = l + 1 == net.w.len()
-        let next: Vec<f64> = []
-        for u in 0..net.sizes[l + 1] { let z = dot(w[u * (n + 1)..u * (n + 1) + n], out[l]) + w[u * (n + 1) + n]; next.push(if last { z } else { bend(z, net.act) }) }
+        let next: Vec<f64> = Vec.with_capacity<f64>(m)
+        for u in 0..m {
+            let off = u * stride
+            let z = dot(w[off..off + n], out[l]) + w[off + n]
+            next.push(if last { z } else { bend(z, net.act) })
+        }
         out.push(move next)
     }
     move out
@@ -36,6 +43,7 @@ priv fn train(o: MLP, x: arr.Array<f64>, goal: [f64], k: u64, classes: bool) -> 
     need(o.batch_size > 0, "batch_size")?
     need(o.learning_rate_init > 0.0, "learning_rate_init")?
     need(o.alpha >= 0.0, "alpha")?
+    let xv = x.values()
     let sizes: Vec<u64> = [cols]
     for h in o.hidden_layer_sizes { need(h > 0, "hidden_layer_sizes")?; sizes.push(h) }
     sizes.push(k)
@@ -51,7 +59,7 @@ priv fn train(o: MLP, x: arr.Array<f64>, goal: [f64], k: u64, classes: bool) -> 
     let second: Vec<Vec<f64>> = [[0.0 for _ in w] for w in net.w]
     let line = [i for i in 0..rows]
     let batch = std.num.min(o.batch_size, rows)
-    let curve: Vec<f64> = []
+    let curve: Vec<f64> = Vec.with_capacity<f64>(o.max_iter)
     let best = std.f64.INFINITY
     let stuck: u64 = 0
     let t: f64 = 0.0
@@ -61,22 +69,24 @@ priv fn train(o: MLP, x: arr.Array<f64>, goal: [f64], k: u64, classes: bool) -> 
         let from: u64 = 0
         while from < rows {
             let to = std.num.min(from + batch, rows)
-            let size = (to - from).to_f64()
+            let inv_size = 1.0 / (to - from).to_f64()
             let g: Vec<Vec<f64>> = [[0.0 for _ in w] for w in net.w]
             for i in line[from..to] {
-                let out = through(net, x.values()[i * cols..i * cols + cols])
+                let out = through(net, xv[i * cols..i * cols + cols])
                 let (loss, miss) = loss_of(out[out.len() - 1], goal[i * k..i * k + k], classes)
                 total += loss
                 for back in 0..net.w.len() {
                     let l = net.w.len() - 1 - back
                     let n = net.sizes[l]
+                    let stride = n + 1
                     let below: Vec<f64> = [0.0 for _ in 0..n]
                     for u in 0..miss.len() {
                         if miss[u] == 0.0 { continue }
                         let d = miss[u]
-                        let w = net.w[l][u * (n + 1)..u * (n + 1) + n]
+                        let off = u * stride
+                        let w = net.w[l][off..off + n]
                         for j in 0..n { below[j] += d * w[j] }
-                        let slot = g[l].slice_mut(u * (n + 1), u * (n + 1) + n + 1)
+                        let slot = g[l].slice_mut(off, off + stride)
                         for j in 0..n { slot[j] = slot[j] + d * out[l][j] }
                         slot[n] = slot[n] + d
                     }
@@ -89,7 +99,7 @@ priv fn train(o: MLP, x: arr.Array<f64>, goal: [f64], k: u64, classes: bool) -> 
             for l in 0..net.w.len() {
                 let n = net.sizes[l] + 1
                 for j in 0..net.w[l].len() {
-                    let d = (g[l][j] + (if j % n + 1 == n { 0.0 } else { o.alpha * net.w[l][j] })) / size
+                    let d = (g[l][j] + (if j % n + 1 == n { 0.0 } else { o.alpha * net.w[l][j] })) * inv_size
                     first[l][j] = 0.9 * first[l][j] + 0.1 * d
                     second[l][j] = 0.999 * second[l][j] + 0.001 * d * d
                     net.w[l][j] -= rate * first[l][j] / (second[l][j].sqrt() + 1e-8)
@@ -120,7 +130,15 @@ pub fn MLP.fit_classifier(o: MLP, x: arr.Array<f64>, y: [i64]) -> MlpClassifier 
     let (rows, _) = table(x)?
     let (classes, codes) = two_or_more(y, rows)?
     let k = if classes.len() == 2 { 1 } else { classes.len() }
-    let goal: Vec<f64> = [if codes[i / k] == (if k == 1 { 1 } else { i % k }) { 1.0 } else { 0.0 } for i in 0..rows * k]
+    let goal: Vec<f64> = Vec.with_capacity<f64>(rows * k)
+    if k == 1 {
+        for r in 0..rows { goal.push(if codes[r] == 1 { 1.0 } else { 0.0 }) }
+    } else {
+        for r in 0..rows {
+            let cr = codes[r]
+            for c in 0..k { goal.push(if cr == c { 1.0 } else { 0.0 }) }
+        }
+    }
     let (net, loss_curve) = train(o, x, goal, k, true)?
     MlpClassifier { classes: move classes, net: move net, loss_curve: move loss_curve }
 }
@@ -134,9 +152,11 @@ pub fn MLP.fit_regressor(o: MLP, x: arr.Array<f64>, y: [f64]) -> MlpRegressor fa
 pub fn MlpClassifier.predict_proba(m: MlpClassifier, x: arr.Array<f64>) -> arr.Array<f64> fails { Error } {
     let (rows, cols) = table_like(x, m.net.sizes[0])?
     let k = m.classes.len()
-    let out: Vec<f64> = []
+    let xv = x.values()
+    let out: Vec<f64> = Vec.with_capacity<f64>(rows * k)
     for i in 0..rows {
-        let layers = through(m.net, x.values()[i * cols..i * cols + cols])
+        let off = i * cols
+        let layers = through(m.net, xv[off..off + cols])
         let z = layers[layers.len() - 1][0..layers[layers.len() - 1].len()]
         if k == 2 { out.push(sigmoid(-z[0])); out.push(sigmoid(z[0])) } else { for c in z { out.push(c) } }
     }
@@ -146,8 +166,13 @@ pub fn MlpClassifier.predict_proba(m: MlpClassifier, x: arr.Array<f64>) -> arr.A
 pub fn MlpClassifier.predict(m: MlpClassifier, x: arr.Array<f64>) -> Vec<i64> fails { Error } { pick(m.classes, m.predict_proba(x)?) }
 pub fn MlpRegressor.predict(m: MlpRegressor, x: arr.Array<f64>) -> Vec<f64> fails { Error } {
     let (rows, cols) = table_like(x, m.net.sizes[0])?
-    let out: Vec<f64> = []
-    for i in 0..rows { let layers = through(m.net, x.values()[i * cols..i * cols + cols]); out.push(layers[layers.len() - 1][0]) }
+    let xv = x.values()
+    let out: Vec<f64> = Vec.with_capacity<f64>(rows)
+    for i in 0..rows {
+        let off = i * cols
+        let layers = through(m.net, xv[off..off + cols])
+        out.push(layers[layers.len() - 1][0])
+    }
     move out
 }
 
