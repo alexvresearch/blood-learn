@@ -299,23 +299,25 @@ pub fn CalibratedClassifierCV.fit(o: CalibratedClassifierCV, x: arr.Array<f64>, 
     let (classes, _) = two_or_more(y, rows)?
     let sw = sample_weights(rows, sample_weight)?
     let folds = StratifiedKFold { n_splits: o.cv }.split(y)?
-    let fitted: Vec<FittedClassifier> = []
-    let maps: Vec<Vec<PlattCalibrator>> = []
+    let fitted: Vec<FittedClassifier> = Vec.with_capacity<FittedClassifier>(folds.len())
+    let maps: Vec<Vec<PlattCalibrator>> = Vec.with_capacity<Vec<PlattCalibrator>>(folds.len())
     for f in folds {
         let tw: Option<Vec<f64>> = if sample_weight is .Some(_) { .Some(take(sw, f.train)) } else { .None }
         let hw: Option<Vec<f64>> = if sample_weight is .Some(_) { .Some(take(sw, f.held)) } else { .None }
         let model = o.model.fit(take_rows(x, f.train)?, take(y, f.train), tw)?
         let raw = model.raw_scores(take_rows(x, f.held)?)?
+        let rv = raw.values()
         let held = take(y, f.held)
         let width = raw.shape()[1]
-        let one: Vec<PlattCalibrator> = []
+        let one: Vec<PlattCalibrator> = Vec.with_capacity<PlattCalibrator>(if classes.len() == 2 { 1 } else { classes.len() })
         if classes.len() == 2 {
-            let score: Vec<f64> = if width == 1 { raw.values().to_vec() } else { [raw.values()[i * width + 1] for i in 0..held.len()] }
+            let score: Vec<f64> = if width == 1 { rv.to_vec() } else { [rv[i * width + 1] for i in 0..held.len()] }
             let marks: Vec<i64> = [if held[i] == classes[1] { 1 } else { 0 } for i in 0..held.len()]
             one.push(fit_platt_scaling(score, marks, hw)?)
         } else {
             for c in 0..classes.len() {
-                let score: Vec<f64> = [raw.values()[i * width + std.num.min(c, width - 1)] for i in 0..held.len()]
+                let col_c = std.num.min(c, width - 1)
+                let score: Vec<f64> = [rv[i * width + col_c] for i in 0..held.len()]
                 let marks: Vec<i64> = [if held[i] == classes[c] { 1 } else { 0 } for i in 0..held.len()]
                 one.push(fit_platt_scaling(score, marks, hw.clone())?)
             }
@@ -331,39 +333,45 @@ pub fn CalibratedClassifier.predict_proba(m: CalibratedClassifier, x: arr.Array<
     let out: Vec<f64> = [0.0 for _ in 0..rows * k]
     for t in 0..m.folds.len() {
         let raw = m.folds[t].raw_scores(x)?
+        let rv = raw.values()
         let width = raw.shape()[1]
         if k == 2 {
+            let cal = m.maps[t][0]
             for i in 0..rows {
-                let s = if width == 1 { raw.values()[i] } else { raw.values()[i * width + 1] }
-                let p = sigmoid(m.maps[t][0].a * s + m.maps[t][0].b)
-                out[i * 2] += 1.0 - p
-                out[i * 2 + 1] += p
+                let s = if width == 1 { rv[i] } else { rv[i * width + 1] }
+                let p = sigmoid(cal.a * s + cal.b)
+                let row = i * 2
+                out[row] += 1.0 - p
+                out[row + 1] += p
             }
         } else {
             for i in 0..rows {
-                let mass: f64 = 0.0
+                let row = i * k
+                let rrow = i * width
                 for c in 0..k {
-                    let s = raw.values()[i * width + std.num.min(c, width - 1)]
+                    let s = rv[rrow + std.num.min(c, width - 1)]
                     let p = sigmoid(m.maps[t][c].a * s + m.maps[t][c].b)
-                    out[i * k + c] += p
-                    mass += p
+                    out[row + c] += p
                 }
-                if mass > 0.0 { for c in 0..k { out[i * k + c] = out[i * k + c] } }
             }
         }
     }
-    let n = m.folds.len().to_f64()
+    let inv_n = 1.0 / m.folds.len().to_f64()
     for i in 0..rows {
+        let row = i * k
         let mass: f64 = 0.0
-        for c in 0..k { out[i * k + c] /= n; mass += out[i * k + c] }
-        if mass > 0.0 { for c in 0..k { out[i * k + c] /= mass } }
+        for c in 0..k { out[row + c] *= inv_n; mass += out[row + c] }
+        if mass > 0.0 {
+            let inv_m = 1.0 / mass
+            for c in 0..k { out[row + c] *= inv_m }
+        }
     }
     grid(move out, rows, k)?
 }
 pub fn CalibratedClassifier.predict(m: CalibratedClassifier, x: arr.Array<f64>) -> Vec<i64> fails { Error } { pick(m.classes, m.predict_proba(x)?) }
 pub fn PlattCalibrator.predict_proba(m: PlattCalibrator, scores_in: [f64]) -> arr.Array<f64> fails { Error } {
     all_finite(scores_in)?
-    let out: Vec<f64> = []
+    let out: Vec<f64> = Vec.with_capacity<f64>(scores_in.len() * 2)
     for s in scores_in {
         let p = sigmoid(m.a * s + m.b)
         out.push(1.0 - p)
@@ -403,10 +411,12 @@ pub fn FittedRBF.transform(m: FittedRBF, x: arr.Array<f64>) -> arr.Array<f64> fa
     let norm = (2.0 / k.to_f64()).sqrt()
     let out: Vec<f64> = [0.0 for _ in 0..rows * k]
     for i in 0..rows {
+        let irow = i * cols
+        let orow = i * k
         for j in 0..k {
             let s = m.offset[j]
-            for c in 0..cols { s += xv[i * cols + c] * wv[c * k + j] }
-            out[i * k + j] = norm * s.cos()
+            for c in 0..cols { s += xv[irow + c] * wv[c * k + j] }
+            out[orow + j] = norm * s.cos()
         }
     }
     grid(move out, rows, k)?
