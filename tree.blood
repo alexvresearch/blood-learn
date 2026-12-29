@@ -38,7 +38,7 @@ priv fn grow(v: [f64], cols: u64, y: [f64], w: [f64], move rows: Vec<u64>, k: u6
     for r in rows { all += w[r] }
     // Each job is a stretch of `rows`, its depth, and the parent's child to fill in.
     let jobs: Vec<(u64, u64, u64, u64, bool)> = [(0, rows.len(), 0, NOWHERE, false)]
-    let pairs: Vec<(f64, u64)> = []
+    let pairs: Vec<(f64, u64)> = Vec.with_capacity<(f64, u64)>(rows.len())
     let order_of = [j for j in 0..cols]
     while !jobs.is_empty() {
         let (from, to, depth, parent, right) = jobs.pop() ?? (0, 0, 0, 0, false)

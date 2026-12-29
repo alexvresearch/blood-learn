@@ -16,8 +16,17 @@ priv fn distance(a: [f64], b: [f64], m: Metric) -> f64 {
 pub fn pairwise_distances(a: arr.Array<f64>, b: arr.Array<f64>, metric: Metric = .Euclidean) -> arr.Array<f64> fails { Error } {
     let (n, cols) = table(a)?
     let (m, _) = table_like(b, cols)?
+    let av = a.values()
+    let bv = b.values()
     let out: Vec<f64> = Vec.with_capacity<f64>(n * m)
-    for i in 0..n { for j in 0..m { out.push(distance(a.values()[i * cols..i * cols + cols], b.values()[j * cols..j * cols + cols], metric)) } }
+    for i in 0..n {
+        let ai = i * cols
+        let row_a = av[ai..ai + cols]
+        for j in 0..m {
+            let bj = j * cols
+            out.push(distance(row_a, bv[bj..bj + cols], metric))
+        }
+    }
     grid(move out, n, m)?
 }
 /// True when `(d, r)` is strictly nearer than `(e, s)`: smaller distance, then earlier row.
@@ -53,10 +62,12 @@ priv fn offer_near(mut near: Vec<(f64, u64)>, k: u64, d: f64, r: u64) {
 /// The `k` closest rows of `t`, nearest first, as (distance, row). Earlier rows win ties.
 /// Euclidean distances are left squared.
 priv fn closest(t: [f64], cols: u64, q: [f64], k: u64, metric: Metric, skip: u64 = u64.MAX) -> Vec<(f64, u64)> {
-    let near: Vec<(f64, u64)> = []
-    for r in 0..t.len() / cols {
+    let near: Vec<(f64, u64)> = Vec.with_capacity<(f64, u64)>(k)
+    let rows = t.len() / cols
+    for r in 0..rows {
         if r == skip { continue }
-        let row = t[r * cols..r * cols + cols]
+        let base = r * cols
+        let row = t[base..base + cols]
         let d = if metric == .Euclidean { squared_fast(q, row) } else { distance(q, row, metric) }
         offer_near(mut near, k, d, r)
     }
@@ -151,10 +162,12 @@ priv fn closest_many(t: [f64], cols: u64, q: [f64], q0: u64, qrows: u64, k: u64)
         }
         i0 = i1
     }
-    let bags: Vec<Vec<(f64, u64)>> = []
+    let bags: Vec<Vec<(f64, u64)>> = Vec.with_capacity<Vec<(f64, u64)>>(qrows)
     for i in 0..qrows {
-        let bag: Vec<(f64, u64)> = []
-        for j in 0..filled[i] { bag.push((dist[i * k + j], which[i * k + j])) }
+        let base = i * k
+        let n_i = filled[i]
+        let bag: Vec<(f64, u64)> = Vec.with_capacity<(f64, u64)>(n_i)
+        for j in 0..n_i { bag.push((dist[base + j], which[base + j])) }
         bags.push(move bag)
     }
     move bags
