@@ -15,7 +15,7 @@ pub fn mean_absolute_percentage_error(want: [f64], got: [f64]) -> f64 fails { Er
 pub fn mean_squared_log_error(want: [f64], got: [f64]) -> f64 fails { Error } {
     for x in want { need(x > -1.0, "want")? }
     for x in got { need(x > -1.0, "got")? }
-    mean_over(want, got) { a, b => let d = (1.0 + a).ln() - (1.0 + b).ln(); d * d }?
+    mean_over(want, got) { a, b => let d = a.log1p() - b.log1p(); d * d }?
 }
 pub fn mean_pinball_loss(want: [f64], got: [f64], alpha: f64 = 0.5) -> f64 fails { Error } { mean_over(want, got) { a, b => if a >= b { alpha * (a - b) } else { (1.0 - alpha) * (b - a) } }? }
 pub fn mean_poisson_deviance(want: [f64], got: [f64]) -> f64 fails { Error } {

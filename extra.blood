@@ -926,7 +926,7 @@ priv fn settle(k: [f64], n: u64, move y: Vec<f64>, steps: u64) -> Latent fails {
         let a: Vec<f64> = [b[i] - root[i] * z[i] for i in 0..n]
         f = [dot(k[i * n..i * n + n], a) for i in 0..n]
         let like = -0.5 * dot(a, f)
-        for i in 0..n { like -= (1.0 + (-(2.0 * y[i] - 1.0) * f[i]).exp()).ln() + l[i * n + i].ln() }
+        for i in 0..n { like -= softplus(-(2.0 * y[i] - 1.0) * f[i]) + l[i * n + i].ln() }
         out = Latent { pull: [y[i] - p[i] for i in 0..n], root: move root, l: move l }
         if like - old < 1e-10 { break }
         old = like
