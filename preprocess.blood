@@ -7,12 +7,22 @@ pub struct Scaler { pub shift: Vec<f64>, pub scale: Vec<f64> }
 pub fn Scaler.transform(s: Scaler, x: arr.Array<f64>) -> arr.Array<f64> fails { Error } {
     let (rows, cols) = table_like(x, s.shift.len())?
     let v = x.values()
-    grid([(v[i] - s.shift[i % cols]) / s.scale[i % cols] for i in 0..v.len()], rows, cols)?
+    let out: Vec<f64> = Vec.with_capacity<f64>(v.len())
+    for i in 0..rows {
+        let base = i * cols
+        for j in 0..cols { out.push((v[base + j] - s.shift[j]) / s.scale[j]) }
+    }
+    grid(move out, rows, cols)?
 }
 pub fn Scaler.inverse_transform(s: Scaler, x: arr.Array<f64>) -> arr.Array<f64> fails { Error } {
     let (rows, cols) = table_like(x, s.shift.len())?
     let v = x.values()
-    grid([v[i] * s.scale[i % cols] + s.shift[i % cols] for i in 0..v.len()], rows, cols)?
+    let out: Vec<f64> = Vec.with_capacity<f64>(v.len())
+    for i in 0..rows {
+        let base = i * cols
+        for j in 0..cols { out.push(v[base + j] * s.scale[j] + s.shift[j]) }
+    }
+    grid(move out, rows, cols)?
 }
 priv fn column(x: arr.Array<f64>, j: u64) -> Vec<f64> { let cols = x.shape()[1]; let v = x.values(); [v[i * cols + j] for i in 0..x.shape()[0]] }
 priv fn or_one(x: f64) -> f64 { if x == 0.0 { 1.0 } else { x } }
@@ -25,16 +35,30 @@ pub fn StandardScaler.fit(o: StandardScaler, x: arr.Array<f64>, sample_weight: O
     let sw = sample_weights(rows, sample_weight)?
     let mass: f64 = 0.0
     for t in sw { mass += t }
+    let inv_mass = 1.0 / mass
     let v = x.values()
     let means: Vec<f64> = [0.0 for _ in 0..cols]
-    for i in 0..rows { for j in 0..cols { means[j] += sw[i] * v[i * cols + j] } }
-    for j in 0..cols { means[j] /= mass }
+    for i in 0..rows {
+        let base = i * cols
+        let wi = sw[i]
+        for j in 0..cols { means[j] += wi * v[base + j] }
+    }
+    for j in 0..cols { means[j] *= inv_mass }
     let s: Vec<f64> = [0.0 for _ in 0..cols]
     let varies: Vec<bool> = [false for _ in 0..cols]
-    for i in 0..rows { for j in 0..cols { let d = v[i * cols + j] - means[j]; s[j] += sw[i] * d * d; if v[i * cols + j] != v[j] { varies[j] = true } } }
+    for i in 0..rows {
+        let base = i * cols
+        let wi = sw[i]
+        for j in 0..cols {
+            let val = v[base + j]
+            let d = val - means[j]
+            s[j] += wi * d * d
+            if val != v[j] { varies[j] = true }
+        }
+    }
     Scaler {
         shift: if o.with_mean { means.clone() } else { [0.0 for _ in 0..cols] },
-        scale: [if o.with_std && varies[j] { or_one((s[j] / mass).sqrt()) } else { 1.0 } for j in 0..cols],
+        scale: [if o.with_std && varies[j] { or_one((s[j] * inv_mass).sqrt()) } else { 1.0 } for j in 0..cols],
     }
 }
 /// The smallest value becomes `low` and the largest `high`.
@@ -132,9 +156,15 @@ priv fn category(u: [f64], t: f64) -> Option<u64> { for i in 0..u.len() { if u[i
 /// `OrdinalEncoder`: the number of each value's category. Unknown values are an error.
 pub fn Categories.ordinal(c: Categories, x: arr.Array<f64>) -> arr.Array<f64> fails { Error } {
     let (rows, cols) = table_like(x, c.values.len())?
-    let out: Vec<f64> = []
     let v = x.values()
-    for i in 0..v.len() { let .Some(k) = category(c.values[i % cols], v[i]) else { fail Error.BadOption { name: "x" } }; out.push(k.to_f64()) }
+    let out: Vec<f64> = Vec.with_capacity<f64>(v.len())
+    for i in 0..rows {
+        let base = i * cols
+        for j in 0..cols {
+            let .Some(k) = category(c.values[j], v[base + j]) else { fail Error.BadOption { name: "x" } }
+            out.push(k.to_f64())
+        }
+    }
     grid(move out, rows, cols)?
 }
 /// `OneHotEncoder`: a column of 0 and 1 per category. Unknown values are an error, or all
@@ -144,12 +174,16 @@ pub fn Categories.one_hot(c: Categories, x: arr.Array<f64>, drop_first: bool = f
     let skip: u64 = if drop_first { 1 } else { 0 }
     let wide: u64 = 0
     for u in c.values { wide += u.len() - skip }
-    let out: Vec<f64> = []
-    for i in 0..rows { for j in 0..cols {
-        let hit = category(c.values[j], x.values()[i * cols + j])
-        if hit.is_none() && !ignore_unknown { fail Error.BadOption { name: "x" } }
-        for k in skip..c.values[j].len() { out.push(if hit == .Some(k) { 1.0 } else { 0.0 }) }
-    } }
+    let v = x.values()
+    let out: Vec<f64> = Vec.with_capacity<f64>(rows * wide)
+    for i in 0..rows {
+        let base = i * cols
+        for j in 0..cols {
+            let hit = category(c.values[j], v[base + j])
+            if hit.is_none() && !ignore_unknown { fail Error.BadOption { name: "x" } }
+            for k in skip..c.values[j].len() { out.push(if hit == .Some(k) { 1.0 } else { 0.0 }) }
+        }
+    }
     grid(move out, rows, wide)?
 }
 /// `LabelEncoder`: numbers for text labels, by their sorted order.
