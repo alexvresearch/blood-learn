@@ -29,8 +29,17 @@ pub fn gamma_scale(x: arr.Array<f64>) -> f64 fails { Error } {
 pub fn kernel_matrix(a: arr.Array<f64>, b: arr.Array<f64>, kernel: Kernel) -> arr.Array<f64> fails { Error } {
     let (n, cols) = table(a)?
     let (m, _) = table_like(b, cols)?
+    let av = a.values()
+    let bv = b.values()
     let out: Vec<f64> = Vec.with_capacity<f64>(n * m)
-    for i in 0..n { for j in 0..m { out.push(affinity(a.values()[i * cols..i * cols + cols], b.values()[j * cols..j * cols + cols], kernel)) } }
+    for i in 0..n {
+        let ai = i * cols
+        let row_a = av[ai..ai + cols]
+        for j in 0..m {
+            let bj = j * cols
+            out.push(affinity(row_a, bv[bj..bj + cols], kernel))
+        }
+    }
     grid(move out, n, m)?
 }
 

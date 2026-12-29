@@ -149,8 +149,8 @@ pub fn f_classif(x: arr.Array<f64>, y: [i64]) -> (Vec<f64>, Vec<f64>) fails { Er
     let k = classes.len()
     let sizes: Vec<f64> = [0.0 for _ in 0..k]
     for c in codes { sizes[c] += 1.0 }
-    let f: Vec<f64> = []
-    let p: Vec<f64> = []
+    let f: Vec<f64> = Vec.with_capacity<f64>(cols)
+    let p: Vec<f64> = Vec.with_capacity<f64>(cols)
     let low = (k - 1).to_f64()
     let high = (rows - k).to_f64()
     for j in 0..cols {
@@ -171,14 +171,15 @@ pub fn f_classif(x: arr.Array<f64>, y: [i64]) -> (Vec<f64>, Vec<f64>) fails { Er
 /// How well each column alone predicts `y` along a line: the F statistic and its p-value.
 pub fn f_regression(x: arr.Array<f64>, y: [f64]) -> (Vec<f64>, Vec<f64>) fails { Error } {
     let c = centre(x, y, true)?
-    let f: Vec<f64> = []
-    let p: Vec<f64> = []
+    let f: Vec<f64> = Vec.with_capacity<f64>(c.cols)
+    let p: Vec<f64> = Vec.with_capacity<f64>(c.cols)
     let free = c.rows.to_f64() - 2.0
+    let bb = dot(c.b, c.b)
     for j in 0..c.cols {
         let xy: f64 = 0.0
         let xx: f64 = 0.0
         for i in 0..c.rows { let a = c.a[i * c.cols + j]; xy += a * c.b[i]; xx += a * a }
-        let r = xy / (xx * dot(c.b, c.b)).sqrt()
+        let r = xy / (xx * bb).sqrt()
         let s = r * r / (1.0 - r * r) * free
         f.push(s)
         p.push(f_above(s, 1.0, free))
@@ -192,9 +193,10 @@ pub fn chi2(x: arr.Array<f64>, y: [i64]) -> (Vec<f64>, Vec<f64>) fails { Error }
     let v = x.values()
     let k = classes.len()
     let share: Vec<f64> = [0.0 for _ in 0..k]
-    for c in codes { share[c] += 1.0 / rows.to_f64() }
-    let f: Vec<f64> = []
-    let p: Vec<f64> = []
+    let inv_rows = 1.0 / rows.to_f64()
+    for c in codes { share[c] += inv_rows }
+    let f: Vec<f64> = Vec.with_capacity<f64>(cols)
+    let p: Vec<f64> = Vec.with_capacity<f64>(cols)
     for j in 0..cols {
         let seen: Vec<f64> = [0.0 for _ in 0..k]
         let all: f64 = 0.0
@@ -220,8 +222,11 @@ pub fn take_columns(x: arr.Array<f64>, columns: [u64]) -> arr.Array<f64> fails {
     let (rows, cols) = table(x)?
     for c in columns { if c >= cols { fail Error.BadLength { expected: cols, actual: c } } }
     let v = x.values()
-    let out: Vec<f64> = []
-    for i in 0..rows { for c in columns { out.push(v[i * cols + c]) } }
+    let out: Vec<f64> = Vec.with_capacity<f64>(rows * columns.len())
+    for i in 0..rows {
+        let base = i * cols
+        for c in columns { out.push(v[base + c]) }
+    }
     grid(move out, rows, columns.len())?
 }
 
