@@ -812,19 +812,26 @@ pub fn BernoulliRBM.fit(o: BernoulliRBM, x: arr.Array<f64>) -> RbmModel fails { 
     let lr = o.learning_rate / rows.to_f64()
     for _ in 0..o.n_iter {
         for i in 0..rows {
-            let vi = v[i * cols..i * cols + cols]
-            let h_pos: Vec<f64> = [sigmoid(bh[c] + dot(w[c * cols..(c + 1) * cols], vi)) for c in 0..k]
-            let h_samp: Vec<f64> = [if r.range_f64(0.0, 1.0) < p { 1.0 } else { 0.0 } for p in h_pos]
-            let v_neg: Vec<f64> = [0.0 for _ in 0..cols]
+            let row = i * cols
+            let vi = v[row..row + cols]
+            let h_pos: Vec<f64> = Vec.with_capacity<f64>(k)
+            for c in 0..k { let crow = c * cols; h_pos.push(sigmoid(bh[c] + dot(w[crow..crow + cols], vi))) }
+            let h_samp: Vec<f64> = Vec.with_capacity<f64>(k)
+            for p in h_pos { h_samp.push(if r.range_f64(0.0, 1.0) < p { 1.0 } else { 0.0 }) }
+            let v_neg: Vec<f64> = Vec.filled(cols, 0.0)
             for j in 0..cols {
                 let s = bv[j]
                 for c in 0..k { s += h_samp[c] * w[c * cols + j] }
                 v_neg[j] = sigmoid(s)
             }
-            let h_neg: Vec<f64> = [sigmoid(bh[c] + dot(w[c * cols..(c + 1) * cols], v_neg)) for c in 0..k]
+            let h_neg: Vec<f64> = Vec.with_capacity<f64>(k)
+            for c in 0..k { let crow = c * cols; h_neg.push(sigmoid(bh[c] + dot(w[crow..crow + cols], v_neg))) }
             for c in 0..k {
-                bh[c] += lr * (h_pos[c] - h_neg[c])
-                for j in 0..cols { w[c * cols + j] += lr * (h_pos[c] * vi[j] - h_neg[c] * v_neg[j]) }
+                let crow = c * cols
+                let hp = h_pos[c]
+                let hn = h_neg[c]
+                bh[c] += lr * (hp - hn)
+                for j in 0..cols { w[crow + j] += lr * (hp * vi[j] - hn * v_neg[j]) }
             }
             for j in 0..cols { bv[j] += lr * (vi[j] - v_neg[j]) }
         }
@@ -837,10 +844,11 @@ pub fn RbmModel.transform(m: RbmModel, x: arr.Array<f64>) -> arr.Array<f64> fail
     let (rows, _) = table_like(x, cols)?
     let xv = x.values()
     let w = m.components.values()
-    let out: Vec<f64> = []
+    let out: Vec<f64> = Vec.with_capacity<f64>(rows * k)
     for i in 0..rows {
-        let vi = xv[i * cols..i * cols + cols]
-        for c in 0..k { out.push(sigmoid(m.intercept_hidden[c] + dot(w[c * cols..(c + 1) * cols], vi))) }
+        let row = i * cols
+        let vi = xv[row..row + cols]
+        for c in 0..k { let crow = c * cols; out.push(sigmoid(m.intercept_hidden[c] + dot(w[crow..crow + cols], vi))) }
     }
     grid(move out, rows, k)?
 }
@@ -855,15 +863,18 @@ pub fn RandomTreesEmbedding.fit_transform(o: RandomTreesEmbedding, x: arr.Array<
     let y: Vec<f64> = [r.range_f64(0.0, 1.0) for _ in 0..rows]
     let rf = RandomForestRegressor { n_estimators: o.n_estimators, max_depth: o.max_depth, extra: true, bootstrap: false, seed: o.seed }.fit(x, y, sample_weight)?
     // Build one-hot table of leaf positions across all trees.
-    let offsets: Vec<u64> = []
+    let offsets: Vec<u64> = Vec.with_capacity<u64>(rf.trees.len())
     let total: u64 = 0
     for t in rf.trees { offsets.push(total); total += t.values.len() }
-    let out: Vec<f64> = [0.0 for _ in 0..rows * total]
+    let out: Vec<f64> = Vec.filled(rows * total, 0.0)
     let cols = x.shape()[1]
+    let xv = x.values()
     for ti in 0..rf.trees.len() {
+        let off = offsets[ti]
         for i in 0..rows {
-            let l = leaf_of(rf.trees[ti], x.values()[i * cols..i * cols + cols])
-            out[i * total + offsets[ti] + l] = 1.0
+            let row = i * cols
+            let l = leaf_of(rf.trees[ti], xv[row..row + cols])
+            out[i * total + off + l] = 1.0
         }
     }
     grid(move out, rows, total)?
@@ -886,34 +897,41 @@ pub fn QuantileRegressor.fit(o: QuantileRegressor, x: arr.Array<f64>, y: [f64], 
     for t in sw { mass += t }
     let m = cols + (if o.fit_intercept { 1u64 } else { 0u64 })
     let v = x.values()
-    let w: Vec<f64> = [0.0 for _ in 0..m]
+    let w: Vec<f64> = Vec.filled(m, 0.0)
     let ridge_pen = o.alpha * mass + 1e-10
     let tilt = 2.0 * o.quantile - 1.0
-    let bias: Vec<f64> = [0.0 for _ in 0..m]
+    let bias: Vec<f64> = Vec.filled(m, 0.0)
     for i in 0..rows {
-        let row = v[i * cols..i * cols + cols]
-        for j in 0..cols { bias[j] += sw[i] * tilt * row[j] }
-        if o.fit_intercept { bias[cols] += sw[i] * tilt }
+        let row_off = i * cols
+        let row = v[row_off..row_off + cols]
+        let swt = sw[i] * tilt
+        for j in 0..cols { bias[j] += swt * row[j] }
+        if o.fit_intercept { bias[cols] += swt }
     }
+    let cols_m = cols * m
     let inner = std.num.max(o.max_iter / 4, 50)
     for eps in [1e-1f64, 1e-2, 1e-3, 1e-5, 1e-7, 1e-9] {
+        let eps2 = eps * eps
         for _ in 0..inner {
-            let a: Vec<f64> = [0.0 for _ in 0..m * m]
+            let a: Vec<f64> = Vec.filled(m * m, 0.0)
             let b = bias.clone()
             for j in 0..cols { a[j * m + j] = ridge_pen }
-            if o.fit_intercept { a[cols * m + cols] = 1e-10 }
+            if o.fit_intercept { a[cols_m + cols] = 1e-10 }
             for i in 0..rows {
-                let row = v[i * cols..i * cols + cols]
+                let row_off = i * cols
+                let row = v[row_off..row_off + cols]
                 let pred = dot(row, w[0..cols]) + (if o.fit_intercept { w[cols] } else { 0.0 })
-                let r = y[i] - pred
-                let wt = sw[i] / (r * r + eps * eps).sqrt()
+                let yi = y[i]
+                let r = yi - pred
+                let wt = sw[i] / (r * r + eps2).sqrt()
                 for j in 0..cols {
                     let xj = wt * row[j]
-                    b[j] += xj * y[i]
-                    for c in 0..cols { a[j * m + c] += xj * row[c] }
-                    if o.fit_intercept { a[j * m + cols] += xj; a[cols * m + j] += xj }
+                    let jrow = j * m
+                    b[j] += xj * yi
+                    for c in 0..cols { a[jrow + c] += xj * row[c] }
+                    if o.fit_intercept { a[jrow + cols] += xj; a[cols_m + j] += xj }
                 }
-                if o.fit_intercept { b[cols] += wt * y[i]; a[cols * m + cols] += wt }
+                if o.fit_intercept { b[cols] += wt * yi; a[cols_m + cols] += wt }
             }
             let next = solve_spd(move a, m, move b)?
             let delta: f64 = 0.0
@@ -942,12 +960,17 @@ pub fn feature_union(parts: [arr.Array<f64>]) -> arr.Array<f64> fails { Error } 
     let (rows, _) = table(parts[0])?
     let total_cols: u64 = 0
     for p in parts { let (r, c) = table(p)?; same_len(rows, r)?; total_cols += c }
-    let out: Vec<f64> = Vec.with_capacity<f64>(rows * total_cols)
-    for i in 0..rows {
-        for p in parts {
-            let c = p.shape()[1]
-            for j in 0..c { out.push(p.values()[i * c + j]) }
+    let out: Vec<f64> = Vec.filled(rows * total_cols, 0.0)
+    let col_off: u64 = 0
+    for p in parts {
+        let c = p.shape()[1]
+        let pv = p.values()
+        for i in 0..rows {
+            let src = i * c
+            let dst = i * total_cols + col_off
+            for j in 0..c { out[dst + j] = pv[src + j] }
         }
+        col_off += c
     }
     grid(move out, rows, total_cols)?
 }
