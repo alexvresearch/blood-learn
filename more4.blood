@@ -561,23 +561,27 @@ pub fn MinCovDet.fit(o: MinCovDet, x: arr.Array<f64>) -> RobustCov fails { Error
     let loc: Vec<f64> = med
     let cov: Vec<f64> = []
     let prec: Vec<f64> = []
+    let e: Vec<f64> = Vec.filled(d, 0.0)
+    let dx: Vec<f64> = Vec.filled(d, 0.0)
     for _ in 0..o.max_iter {
         let xs = take_rows(x, sub)?
         loc = column_means(xs.values(), h, d)
         cov = empirical_covariance(xs)?.values().to_vec()
         for j in 0..d { cov[j * d + j] += 1e-6 }
         let l = cholesky(cov.clone(), d)?
-        prec = [0.0 for _ in 0..d * d]
+        prec = Vec.filled(d * d, 0.0)
         for j in 0..d {
-            let e: Vec<f64> = [if i == j { 1.0 } else { 0.0 } for i in 0..d]
-            let col = backward(l, d, forward(l, d, e))
+            e[j] = 1.0
+            let col = backward(l, d, forward(l, d, e.clone()))
+            e[j] = 0.0
             for i in 0..d { prec[i * d + j] = col[i] }
         }
-        let dists: Vec<f64> = []
+        let dists: Vec<f64> = Vec.with_capacity<f64>(n)
         for i in 0..n {
-            let dx: Vec<f64> = [v[i * d + j] - loc[j] for j in 0..d]
+            let row = i * d
+            for j in 0..d { dx[j] = v[row + j] - loc[j] }
             let s: f64 = 0.0
-            for a in 0..d { s += dx[a] * dot(prec[a * d..a * d + d], dx) }
+            for a in 0..d { let arow = a * d; s += dx[a] * dot(prec[arow..arow + d], dx) }
             dists.push(s)
         }
         let next = [i for i in 0..n]
@@ -609,11 +613,13 @@ priv fn mahalanobis_sq(rc: RobustCov, x: arr.Array<f64>) -> Vec<f64> fails { Err
     let (n, _) = table_like(x, d)?
     let v = x.values()
     let p = rc.precision.values()
-    let out: Vec<f64> = []
+    let out: Vec<f64> = Vec.with_capacity<f64>(n)
+    let dx: Vec<f64> = Vec.filled(d, 0.0)
     for i in 0..n {
-        let dx: Vec<f64> = [v[i * d + j] - rc.location[j] for j in 0..d]
+        let row = i * d
+        for j in 0..d { dx[j] = v[row + j] - rc.location[j] }
         let s: f64 = 0.0
-        for a in 0..d { s += dx[a] * dot(p[a * d..a * d + d], dx) }
+        for a in 0..d { let arow = a * d; s += dx[a] * dot(p[arow..arow + d], dx) }
         out.push(s)
     }
     move out
@@ -631,11 +637,17 @@ pub struct SparseCoder { pub alpha: f64 = 1.0 }
 pub fn SparseCoder.transform(_o: SparseCoder, x: arr.Array<f64>, dictionary: arr.Array<f64>, alpha: f64 = 1.0) -> arr.Array<f64> fails { Error } {
     let (rows, cols) = table(x)?
     let (k, dcols) = table_like(dictionary, cols)?
-    let dt: Vec<f64> = [dictionary.values()[(i % k) * cols + i / k] for i in 0..cols * k]
+    let dv = dictionary.values()
+    let dt: Vec<f64> = Vec.with_capacity<f64>(cols * k)
+    for c in 0..cols {
+        for r in 0..k { dt.push(dv[r * cols + c]) }
+    }
     let dt_arr = grid(move dt, cols, k)?
-    let out: Vec<f64> = []
+    let xv = x.values()
+    let out: Vec<f64> = Vec.with_capacity<f64>(rows * k)
     for i in 0..rows {
-        let target = x.values()[i * cols..i * cols + cols].to_vec()
+        let off = i * cols
+        let target = xv[off..off + cols].to_vec()
         let m = Lasso { alpha, fit_intercept: false, max_iter: 1000, tol: 1e-4 }.fit(dt_arr, target)?
         for c in m.coef { out.push(c) }
     }
@@ -654,8 +666,12 @@ pub fn DictionaryLearning.fit(o: DictionaryLearning, x: arr.Array<f64>) -> DictM
     let r = std.rand.seeded(o.seed)
     let dict: Vec<f64> = [r.range_f64(-1.0, 1.0) for _ in 0..k * cols]
     for a in 0..k {
-        let n = dot(dict[a * cols..(a + 1) * cols], dict[a * cols..(a + 1) * cols]).sqrt()
-        if n > 0.0 { for j in 0..cols { dict[a * cols + j] /= n } }
+        let row = a * cols
+        let n = dot(dict[row..row + cols], dict[row..row + cols]).sqrt()
+        if n > 0.0 {
+            let inv_n = 1.0 / n
+            for j in 0..cols { dict[row + j] *= inv_n }
+        }
     }
     let sc = SparseCoder { alpha: o.alpha }
     for _ in 0..o.max_iter {
@@ -668,8 +684,12 @@ pub fn DictionaryLearning.fit(o: DictionaryLearning, x: arr.Array<f64>) -> DictM
             for a in 0..k { dict[a * cols + j] = m.coef[a] }
         }
         for a in 0..k {
-            let n = dot(dict[a * cols..(a + 1) * cols], dict[a * cols..(a + 1) * cols]).sqrt()
-            if n > 0.0 { for j in 0..cols { dict[a * cols + j] /= n } }
+            let row = a * cols
+            let n = dot(dict[row..row + cols], dict[row..row + cols]).sqrt()
+            if n > 0.0 {
+                let inv_n = 1.0 / n
+                for j in 0..cols { dict[row + j] *= inv_n }
+            }
         }
     }
     DictModel { components: grid(move dict, k, cols)?, alpha: o.alpha }
@@ -691,8 +711,14 @@ pub struct SparsePCA { pub n_components: u64 = 2, pub alpha: f64 = 1.0, pub max_
 pub struct MiniBatchSparsePCA { pub n_components: u64 = 2, pub alpha: f64 = 1.0, pub max_iter: u64 = 15, pub seed: u64 = 0 }
 pub fn SparsePCA.fit(o: SparsePCA, x: arr.Array<f64>) -> DictModel fails { Error } {
     let (rows, cols) = table(x)?
-    let means = column_means(x.values(), rows, cols)
-    let xc = grid([x.values()[i] - means[i % cols] for i in 0..rows * cols], rows, cols)?
+    let xv = x.values()
+    let means = column_means(xv, rows, cols)
+    let xc_vals: Vec<f64> = Vec.with_capacity<f64>(rows * cols)
+    for r in 0..rows {
+        let row = r * cols
+        for c in 0..cols { xc_vals.push(xv[row + c] - means[c]) }
+    }
+    let xc = grid(move xc_vals, rows, cols)?
     DictionaryLearning { n_components: o.n_components, alpha: o.alpha, max_iter: o.max_iter, seed: o.seed }.fit(xc)?
 }
 pub fn MiniBatchSparsePCA.fit(o: MiniBatchSparsePCA, x: arr.Array<f64>) -> DictModel fails { Error } {
@@ -738,9 +764,19 @@ pub fn IterativeImputer.fit_transform(o: IterativeImputer, x: arr.Array<f64>) ->
             let mis: Vec<u64> = [i for i in 0..rows if missing[i * cols + j]]
             if mis.is_empty() || obs.len() < 2 { continue }
             let other: Vec<u64> = [c for c in 0..cols if c != j]
-            let xo = grid([v[obs[i / other.len()] * cols + other[i % other.len()]] for i in 0..obs.len() * other.len()], obs.len(), other.len())?
+            let xo_vals: Vec<f64> = Vec.with_capacity<f64>(obs.len() * other.len())
+            for r in obs {
+                let row = r * cols
+                for c in other { xo_vals.push(v[row + c]) }
+            }
+            let xo = grid(move xo_vals, obs.len(), other.len())?
             let yo: Vec<f64> = [v[r * cols + j] for r in obs]
-            let xm = grid([v[mis[i / other.len()] * cols + other[i % other.len()]] for i in 0..mis.len() * other.len()], mis.len(), other.len())?
+            let xm_vals: Vec<f64> = Vec.with_capacity<f64>(mis.len() * other.len())
+            for r in mis {
+                let row = r * cols
+                for c in other { xm_vals.push(v[row + c]) }
+            }
+            let xm = grid(move xm_vals, mis.len(), other.len())?
             let pred = Ridge { alpha: 1.0 }.fit(xo, yo)?.predict(xm)?
             for i in 0..mis.len() { v[mis[i] * cols + j] = pred[i] }
         }
