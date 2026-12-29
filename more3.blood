@@ -478,13 +478,16 @@ pub fn FittedAgglomeration.transform(m: FittedAgglomeration, x: arr.Array<f64>) 
     let (rows, cols) = table_like(x, m.labels.len())?
     let k = m.n_clusters
     let xv = x.values()
-    let counts: Vec<f64> = [0.0 for _ in 0..k]
+    let counts: Vec<f64> = Vec.filled(k, 0.0)
     for c in 0..cols { counts[m.labels[c].to_u64()] += 1.0 }
-    let out: Vec<f64> = [0.0 for _ in 0..rows * k]
+    let inv_counts: Vec<f64> = [if n > 0.0 { 1.0 / n } else { 0.0 } for n in counts]
+    let out: Vec<f64> = Vec.filled(rows * k, 0.0)
     for i in 0..rows {
+        let row = i * cols
+        let orow = i * k
         for c in 0..cols {
             let g = m.labels[c].to_u64()
-            out[i * k + g] += xv[i * cols + c] / counts[g]
+            out[orow + g] += xv[row + c] * inv_counts[g]
         }
     }
     grid(move out, rows, k)?
@@ -514,8 +517,10 @@ pub fn GraphicalLassoCV.fit(o: GraphicalLassoCV, x: arr.Array<f64>) -> (arr.Arra
             let l = try { cholesky(p.values().to_vec(), cols)? } catch { _ => { ok = false; break } }
             let logdet: f64 = 0.0
             for j in 0..cols { logdet += 2.0 * l[j * cols + j].ln() }
+            let ev = emp_te.values()
+            let pv = p.values()
             let tr_sp: f64 = 0.0
-            for i in 0..cols * cols { tr_sp += emp_te.values()[i] * p.values()[i] }
+            for i in 0..cols * cols { tr_sp += ev[i] * pv[i] }
             score += logdet - tr_sp
         }
         if !ok { continue }
@@ -532,15 +537,19 @@ priv fn empirical_covariance(x: arr.Array<f64>) -> arr.Array<f64> fails { Error 
     let (rows, cols) = table(x)?
     let v = x.values()
     let means = column_means(v, rows, cols)
-    let out: Vec<f64> = [0.0 for _ in 0..cols * cols]
+    let out: Vec<f64> = Vec.filled(cols * cols, 0.0)
     for i in 0..rows {
+        let row = i * cols
         for a in 0..cols {
-            let da = v[i * cols + a] - means[a]
+            let da = v[row + a] - means[a]
+            let arow = a * cols
             for b in 0..cols {
-                out[a * cols + b] += da * (v[i * cols + b] - means[b]) / rows.to_f64()
+                out[arow + b] += da * (v[row + b] - means[b])
             }
         }
     }
+    let inv_rows = 1.0 / rows.to_f64()
+    for k in 0..out.len() { out[k] *= inv_rows }
     grid(move out, cols, cols)?
 }
 
@@ -554,12 +563,13 @@ pub fn PatchExtractor.transform(o: PatchExtractor, image: arr.Array<f64>) -> arr
     let nh = h - o.patch_h + 1
     let nw = w - o.patch_w + 1
     let v = image.values()
-    let out: Vec<f64> = []
+    let out: Vec<f64> = Vec.with_capacity<f64>(nh * nw * o.patch_h * o.patch_w)
     for r in 0..nh {
         for c in 0..nw {
             for dr in 0..o.patch_h {
+                let src_row = (r + dr) * w + c
                 for dc in 0..o.patch_w {
-                    out.push(v[(r + dr) * w + (c + dc)])
+                    out.push(v[src_row + dc])
                 }
             }
         }
@@ -574,20 +584,27 @@ pub fn SpectralCoclustering.fit(o: SpectralCoclustering, x: arr.Array<f64>) -> (
     let (rows, cols) = table(x)?
     need(o.n_clusters >= 1 && o.n_clusters <= std.num.min(rows, cols), "n_clusters")?
     let v = x.values()
-    let dr: Vec<f64> = [0.0 for _ in 0..rows]
-    let dc: Vec<f64> = [0.0 for _ in 0..cols]
-    for i in 0..rows { for j in 0..cols { need(v[i * cols + j] >= 0.0, "x")?; dr[i] += v[i * cols + j]; dc[j] += v[i * cols + j] } }
+    let dr: Vec<f64> = Vec.filled(rows, 0.0)
+    let dc: Vec<f64> = Vec.filled(cols, 0.0)
+    for i in 0..rows { let row = i * cols; for j in 0..cols { let xij = v[row + j]; need(xij >= 0.0, "x")?; dr[i] += xij; dc[j] += xij } }
     let r_inv: Vec<f64> = [if s > 0.0 { 1.0 / s.sqrt() } else { 0.0 } for s in dr]
     let c_inv: Vec<f64> = [if s > 0.0 { 1.0 / s.sqrt() } else { 0.0 } for s in dc]
-    let an = grid([r_inv[i / cols] * v[i] * c_inv[i % cols] for i in 0..rows * cols], rows, cols)?
+    let an_data: Vec<f64> = Vec.with_capacity<f64>(rows * cols)
+    for i in 0..rows {
+        let ri = r_inv[i]
+        let row = i * cols
+        for j in 0..cols { an_data.push(ri * v[row + j] * c_inv[j]) }
+    }
+    let an = grid(move an_data, rows, cols)?
     let svd_res = try { arr.svd(an)? } catch { _ => fail Error.NotConverged }
     let k = o.n_clusters
     let n_vec = std.num.min(k, std.num.min(rows, cols))
     let u = svd_res.u.values()
+    let u_cols = svd_res.u.shape()[1]
     let vt = svd_res.vt.values()
-    let z: Vec<f64> = []
-    for i in 0..rows { for e in 0..n_vec { z.push(r_inv[i] * u[i * svd_res.u.shape()[1] + e]) } }
-    for j in 0..cols { for e in 0..n_vec { z.push(c_inv[j] * vt[e * cols + j]) } }
+    let z: Vec<f64> = Vec.with_capacity<f64>((rows + cols) * n_vec)
+    for i in 0..rows { let ri = r_inv[i]; let u_row = i * u_cols; for e in 0..n_vec { z.push(ri * u[u_row + e]) } }
+    for j in 0..cols { let cj = c_inv[j]; for e in 0..n_vec { z.push(cj * vt[e * cols + j]) } }
     let km = KMeans { n_clusters: k, n_init: 5, seed: o.seed }.fit(grid(move z, rows + cols, n_vec)?)?
     (km.labels[0..rows].to_vec(), km.labels[rows..rows + cols].to_vec())
 }

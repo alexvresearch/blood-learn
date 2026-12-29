@@ -430,7 +430,7 @@ pub fn SkewedChi2Sampler.fit(o: SkewedChi2Sampler, x: arr.Array<f64>) -> FittedS
     need(o.n_components > 0, "n_components")?
     let (_, cols) = table(x)?
     let r = std.rand.seeded(o.seed)
-    let w: Vec<f64> = []
+    let w: Vec<f64> = Vec.with_capacity<f64>(cols * o.n_components)
     for _ in 0..cols * o.n_components {
         let u = std.f64.clamp(r.range_f64(0.0, 1.0), 1e-12, 1.0 - 1e-12)
         // Inverse CDF of sech density (1 / (pi * cosh(x))) -> ln(tan(pi * u / 2)).
@@ -445,18 +445,20 @@ pub fn FittedSkewedChi2.transform(m: FittedSkewedChi2, x: arr.Array<f64>) -> arr
     let xv = x.values()
     let wv = m.weights.values()
     let norm = (2.0 / k.to_f64()).sqrt()
-    let out: Vec<f64> = [0.0 for _ in 0..rows * k]
+    let out: Vec<f64> = Vec.filled(rows * k, 0.0)
+    let lx: Vec<f64> = Vec.filled(cols, 0.0)
     for i in 0..rows {
-        let lx: Vec<f64> = []
+        let row = i * cols
         for c in 0..cols {
-            let shifted = xv[i * cols + c] + m.skewedness
+            let shifted = xv[row + c] + m.skewedness
             need(shifted > 0.0, "x")?
-            lx.push(shifted.ln())
+            lx[c] = shifted.ln()
         }
+        let orow = i * k
         for j in 0..k {
             let s = m.offset[j]
             for c in 0..cols { s += lx[c] * wv[c * k + j] }
-            out[i * k + j] = norm * s.cos()
+            out[orow + j] = norm * s.cos()
         }
     }
     grid(move out, rows, k)?
@@ -477,10 +479,15 @@ pub fn Nystroem.fit(o: Nystroem, x: arr.Array<f64>) -> FittedNystroem fails { Er
     let km = kernel_matrix(basis, basis, o.kernel)?
     let (vals, vecs) = symmetric_eigen(km.values().to_vec(), k)?
     // K^{-1/2} = V * diag(1 / sqrt(max(val, 1e-12))) * V^T
-    let norm: Vec<f64> = [0.0 for _ in 0..k * k]
+    let norm: Vec<f64> = Vec.filled(k * k, 0.0)
     for e in 0..k {
+        let erow = e * k
         let s = 1.0 / std.f64.max(vals[e], 1e-12).sqrt()
-        for i in 0..k { for j in 0..k { norm[i * k + j] += s * vecs[e * k + i] * vecs[e * k + j] } }
+        for i in 0..k {
+            let irow = i * k
+            let svi = s * vecs[erow + i]
+            for j in 0..k { norm[irow + j] += svi * vecs[erow + j] }
+        }
     }
     FittedNystroem { basis: move basis, norm: grid(move norm, k, k)?, kernel: o.kernel }
 }
@@ -490,12 +497,13 @@ pub fn FittedNystroem.transform(m: FittedNystroem, x: arr.Array<f64>) -> arr.Arr
     let kx = kernel_matrix(x, m.basis, m.kernel)?
     let a = kx.values()
     let b = m.norm.values()
-    let out: Vec<f64> = [0.0 for _ in 0..rows * k]
+    let out: Vec<f64> = Vec.filled(rows * k, 0.0)
     for i in 0..rows {
+        let irow = i * k
         for j in 0..k {
             let s: f64 = 0.0
-            for t in 0..k { s += a[i * k + t] * b[t * k + j] }
-            out[i * k + j] = s
+            for t in 0..k { s += a[irow + t] * b[t * k + j] }
+            out[irow + j] = s
         }
     }
     grid(move out, rows, k)?
@@ -525,7 +533,7 @@ pub fn SparseRandomProjection.fit(o: SparseRandomProjection, x: arr.Array<f64>) 
     need(d > 0.0 && d <= 1.0, "density")?
     let r = std.rand.seeded(o.seed)
     let scale = (1.0 / d / o.n_components.to_f64()).sqrt()
-    let w: Vec<f64> = []
+    let w: Vec<f64> = Vec.with_capacity<f64>(cols * o.n_components)
     for _ in 0..cols * o.n_components {
         let u = r.range_f64(0.0, 1.0)
         w.push(if u < d / 2.0 { scale } else if u < d { -scale } else { 0.0 })

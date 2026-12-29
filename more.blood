@@ -523,10 +523,10 @@ pub fn AdaBoostRegressor.fit(o: AdaBoostRegressor, x: arr.Array<f64>, y: [f64], 
     let r = std.rand.seeded(o.seed)
     for turn in 0..o.n_estimators {
         // Weighted bootstrap draw so each weak tree sees the current sample weights.
-        let cdf: Vec<f64> = []
+        let cdf: Vec<f64> = Vec.with_capacity<f64>(rows)
         let acc: f64 = 0.0
         for wi in w { acc += wi; cdf.push(acc) }
-        let idx: Vec<u64> = []
+        let idx: Vec<u64> = Vec.with_capacity<u64>(rows)
         for _ in 0..rows {
             let u = r.range_f64(0.0, 1.0) * acc
             let lo: u64 = 0
@@ -540,10 +540,11 @@ pub fn AdaBoostRegressor.fit(o: AdaBoostRegressor, x: arr.Array<f64>, y: [f64], 
         let max_err: f64 = 0.0
         for e in errs { max_err = std.f64.max(max_err, e) }
         if max_err <= 0.0 { out.trees.push(move t); out.weights.push(1.0); break }
+        let inv_max = 1.0 / max_err
         let scaled: Vec<f64> = [match o.loss {
-            .Linear => e / max_err,
-            .Square => (e / max_err) * (e / max_err),
-            .Exponential => -(-(e / max_err)).expm1(),
+            .Linear => e * inv_max,
+            .Square => { let q = e * inv_max; q * q },
+            .Exponential => -(-(e * inv_max)).expm1(),
         } for e in errs]
         let avg_err: f64 = 0.0
         for i in 0..rows { avg_err += w[i] * scaled[i] }
@@ -558,7 +559,8 @@ pub fn AdaBoostRegressor.fit(o: AdaBoostRegressor, x: arr.Array<f64>, y: [f64], 
         let s: f64 = 0.0
         for wi in w { s += wi }
         if s <= 0.0 { break }
-        for i in 0..rows { w[i] /= s }
+        let inv_s = 1.0 / s
+        for i in 0..rows { w[i] *= inv_s }
     }
     move out
 }
@@ -571,7 +573,7 @@ pub fn AdaBoostedRegressor.predict(m: AdaBoostedRegressor, x: arr.Array<f64>) ->
     let total_w: f64 = 0.0
     for wi in m.weights { total_w += wi }
     let half = 0.5 * total_w
-    let out: Vec<f64> = []
+    let out: Vec<f64> = Vec.with_capacity<f64>(rows)
     for i in 0..rows {
         let ord = [t for t in 0..k]
         std.slice.sort_by(mut ord) { a, b => order(preds[a][i], preds[b][i]).then(a.cmp(b)) }
@@ -606,12 +608,13 @@ pub fn bagging_regress<E>(
     need(max_samples > 0.0 && max_samples <= 1.0, "max_samples")?
     let draw = std.num.max((rows.to_f64() * max_samples).round().to_u64(), 1)
     let r = std.rand.seeded(seed)
-    let acc: Vec<f64> = [0.0 for _ in 0..qrows]
+    let acc: Vec<f64> = Vec.filled(qrows, 0.0)
+    let inv_n = 1.0 / n_estimators.to_f64()
     for _ in 0..n_estimators {
         let idx: Vec<u64> = if plain { [r.below(rows) for _ in 0..draw] } else { [weighted_row(sw, mass, r.range_f64(0.0, mass)) for _ in 0..draw] }
         let p = fit_predict(take_rows(x, idx)?, take(y, idx), q)?
         same_len(qrows, p.len())?
-        for i in 0..qrows { acc[i] += p[i] / n_estimators.to_f64() }
+        for i in 0..qrows { acc[i] += p[i] * inv_n }
     }
     move acc
 }
@@ -633,7 +636,7 @@ pub fn bagging_classify<E>(
     need(max_samples > 0.0 && max_samples <= 1.0, "max_samples")?
     let draw = std.num.max((rows.to_f64() * max_samples).round().to_u64(), 1)
     let r = std.rand.seeded(seed)
-    let answers: Vec<Vec<i64>> = []
+    let answers: Vec<Vec<i64>> = Vec.with_capacity<Vec<i64>>(n_estimators)
     for _ in 0..n_estimators {
         let idx: Vec<u64> = if plain { [r.below(rows) for _ in 0..draw] } else { [weighted_row(sw, mass, r.range_f64(0.0, mass)) for _ in 0..draw] }
         answers.push(fit_predict(take_rows(x, idx)?, take(y, idx), q)?)
@@ -666,32 +669,36 @@ pub fn SpectralClustering.fit_predict(o: SpectralClustering, x: arr.Array<f64>) 
     }
     let w = w_arr.values()
     // Normalized Laplacian L = I - D^{-1/2} W D^{-1/2}.
-    let deg: Vec<f64> = [0.0 for _ in 0..n]
+    let deg: Vec<f64> = Vec.filled(n, 0.0)
     for i in 0..n {
+        let row = i * n
         let s: f64 = 0.0
-        for j in 0..n { s += w[i * n + j] }
+        for j in 0..n { s += w[row + j] }
         deg[i] = if s > 0.0 { 1.0 / s.sqrt() } else { 0.0 }
     }
-    let lap: Vec<f64> = [0.0 for _ in 0..n * n]
+    let lap: Vec<f64> = Vec.filled(n * n, 0.0)
     for i in 0..n {
+        let row = i * n
+        let di = deg[i]
         for j in 0..n {
-            let v = -deg[i] * w[i * n + j] * deg[j]
-            lap[i * n + j] = if i == j { 1.0 + v } else { v }
+            let v = -di * w[row + j] * deg[j]
+            lap[row + j] = if i == j { 1.0 + v } else { v }
         }
     }
     // `symmetric_eigen` returns largest first; smallest `n_clusters` are at the end.
     let (_, vecs) = symmetric_eigen(move lap, n)?
     let k = o.n_clusters
-    let emb: Vec<f64> = [0.0 for _ in 0..n * k]
+    let emb: Vec<f64> = Vec.filled(n * k, 0.0)
     for c in 0..k {
-        let eig = n - k + c
-        for i in 0..n { emb[i * k + c] = vecs[eig * n + i] }
+        let eig_row = (n - k + c) * n
+        for i in 0..n { emb[i * k + c] = vecs[eig_row + i] }
     }
     for i in 0..n {
+        let erow = i * k
         let norm_sq: f64 = 0.0
-        for c in 0..k { norm_sq += emb[i * k + c] * emb[i * k + c] }
+        for c in 0..k { let e = emb[erow + c]; norm_sq += e * e }
         let norm = norm_sq.sqrt()
-        if norm > 0.0 { for c in 0..k { emb[i * k + c] /= norm } }
+        if norm > 0.0 { let inv_norm = 1.0 / norm; for c in 0..k { emb[erow + c] *= inv_norm } }
     }
     let km = KMeans { n_clusters: k, n_init: o.n_init, seed: o.seed }.fit(grid(move emb, n, k)?)?
     move km.labels
@@ -709,7 +716,7 @@ pub fn BisectingKMeans.fit(o: BisectingKMeans, x: arr.Array<f64>, sample_weight:
     need(o.n_clusters >= 1 && o.n_clusters <= rows, "n_clusters")?
     let sw = sample_weights(rows, sample_weight)?
     let v = x.values()
-    let labels: Vec<u64> = [0u64 for _ in 0..rows]
+    let labels: Vec<u64> = Vec.filled(rows, 0u64)
     let next_id: u64 = 1
     while next_id < o.n_clusters {
         // Compute inertia of each current cluster and pick the largest.
@@ -721,10 +728,11 @@ pub fn BisectingKMeans.fit(o: BisectingKMeans, x: arr.Array<f64>, sample_weight:
             let mass: f64 = 0.0
             for i in member { mass += sw[i] }
             if mass == 0.0 { continue }
-            let mean: Vec<f64> = [0.0 for _ in 0..cols]
-            for i in member { for j in 0..cols { mean[j] += sw[i] * v[i * cols + j] / mass } }
+            let inv_mass = 1.0 / mass
+            let mean: Vec<f64> = Vec.filled(cols, 0.0)
+            for i in member { let swm = sw[i] * inv_mass; let row = i * cols; for j in 0..cols { mean[j] += swm * v[row + j] } }
             let sse: f64 = 0.0
-            for i in member { for j in 0..cols { let d = v[i * cols + j] - mean[j]; sse += sw[i] * d * d } }
+            for i in member { let swi = sw[i]; let row = i * cols; for j in 0..cols { let d = v[row + j] - mean[j]; sse += swi * d * d } }
             if sse > best_sse { best_sse = sse; best_rows = move member }
         }
         if best_rows.len() < 2 { break }
@@ -737,20 +745,25 @@ pub fn BisectingKMeans.fit(o: BisectingKMeans, x: arr.Array<f64>, sample_weight:
         if moved == 0 || moved == best_rows.len() { break }
         next_id += 1
     }
-    let centers: Vec<f64> = [0.0 for _ in 0..next_id * cols]
-    let counts: Vec<f64> = [0.0 for _ in 0..next_id]
+    let centers: Vec<f64> = Vec.filled(next_id * cols, 0.0)
+    let counts: Vec<f64> = Vec.filled(next_id, 0.0)
     for i in 0..rows {
         let c = labels[i]
-        counts[c] += sw[i]
-        for j in 0..cols { centers[c * cols + j] += sw[i] * v[i * cols + j] }
+        let swi = sw[i]
+        let row = i * cols
+        let crow = c * cols
+        counts[c] += swi
+        for j in 0..cols { centers[crow + j] += swi * v[row + j] }
     }
     for c in 0..next_id {
-        if counts[c] > 0.0 { for j in 0..cols { centers[c * cols + j] /= counts[c] } }
+        if counts[c] > 0.0 { let inv_c = 1.0 / counts[c]; let crow = c * cols; for j in 0..cols { centers[crow + j] *= inv_c } }
     }
     let inertia: f64 = 0.0
     for i in 0..rows {
-        let c = labels[i]
-        for j in 0..cols { let d = v[i * cols + j] - centers[c * cols + j]; inertia += sw[i] * d * d }
+        let crow = labels[i] * cols
+        let row = i * cols
+        let swi = sw[i]
+        for j in 0..cols { let d = v[row + j] - centers[crow + j]; inertia += swi * d * d }
     }
     BisectedClusters { centers: grid(move centers, next_id, cols)?, labels: move labels, inertia }
 }
@@ -932,13 +945,13 @@ pub fn regressor_chain<E>(
         for i in 0..qrows { out[i * yc + j] = pred[i] }
         if j + 1 < yc {
             let cur_c = cols + j
-            let nx: Vec<f64> = []
+            let nx: Vec<f64> = Vec.with_capacity<f64>(rows * (cur_c + 1))
             let xv = x_aug.values()
-            for i in 0..rows { for c in 0..cur_c { nx.push(xv[i * cur_c + c]) }; nx.push(target[i]) }
+            for i in 0..rows { let row = i * cur_c; for c in 0..cur_c { nx.push(xv[row + c]) }; nx.push(target[i]) }
             x_aug = grid(move nx, rows, cur_c + 1)?
-            let nq: Vec<f64> = []
+            let nq: Vec<f64> = Vec.with_capacity<f64>(qrows * (cur_c + 1))
             let qv = q_aug.values()
-            for i in 0..qrows { for c in 0..cur_c { nq.push(qv[i * cur_c + c]) }; nq.push(pred[i]) }
+            for i in 0..qrows { let row = i * cur_c; for c in 0..cur_c { nq.push(qv[row + c]) }; nq.push(pred[i]) }
             q_aug = grid(move nq, qrows, cur_c + 1)?
         }
     }
