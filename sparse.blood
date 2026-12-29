@@ -79,7 +79,7 @@ priv fn logistic_csr(x: Csr, codes: [u64], l2: f64, intercept: bool, tol: f64, s
             let wt = sw[i]
             value += wt * softplus(if y == 1.0 { -z } else { z })
             let t = wt * (p - y)
-            let bend = wt * p * (1.0 - p)
+            let bend = wt * p * sigmoid(-z)
             for p0 in x.indptr[i]..x.indptr[i + 1] {
                 let j = x.indices[p0]
                 let xj = x.data[p0]

@@ -14,7 +14,14 @@ pub fn KMeans.fit(o: KMeans, x: arr.Array<f64>, sample_weight: Option<Vec<f64>> 
     need(o.n_init > 0, "n_init")?
     let means = column_means(v, rows, cols)
     let spread: f64 = 0.0
-    for i in 0..v.len() { let d = v[i] - means[i % cols]; spread += d * d / v.len().to_f64() }
+    for i in 0..rows {
+        let base = i * cols
+        for j in 0..cols {
+            let d = v[base + j] - means[j]
+            spread += d * d
+        }
+    }
+    spread /= v.len().to_f64()
     let r = std.rand.seeded(o.seed)
     let best: Option<KMeansModel> = .None
     for _ in 0..(if o.init.is_some() { 1 } else { o.n_init }) {
@@ -61,7 +68,13 @@ priv fn weighted_centres(v: [f64], cols: u64, labels: [u64], k: u64, sw: [f64]) 
     let c: Vec<f64> = [0.0 for _ in 0..k * cols]
     let n: Vec<f64> = [0.0 for _ in 0..k]
     for i in 0..labels.len() { n[labels[i]] += sw[i]; for j in 0..cols { c[labels[i] * cols + j] += sw[i] * v[i * cols + j] } }
-    for i in 0..c.len() { if n[i / cols] > 0.0 { c[i] /= n[i / cols] } }
+    for g in 0..k {
+        if n[g] > 0.0 {
+            let inv = 1.0 / n[g]
+            let base = g * cols
+            for j in 0..cols { c[base + j] *= inv }
+        }
+    }
     (move c, move n)
 }
 priv fn lloyd(v: [f64], rows: u64, cols: u64, k: u64, move c: Vec<f64>, turns: u64, tol: f64, sw: [f64]) -> KMeansModel fails { Error } {
@@ -173,20 +186,24 @@ pub fn AgglomerativeClustering.fit_predict(o: AgglomerativeClustering, x: arr.Ar
         for i in 0..n { if size[i] > 0.0 && near[i] != NOWHERE && (a == NOWHERE || d[i * n + near[i]] < d[a * n + near[a]]) { a = i } }
         let b = near[a]
         let ab = d[a * n + b]
+        let sa = size[a]
+        let sb = size[b]
+        let sab = sa + sb
         for k in 0..n {
             if size[k] == 0.0 || k == a || k == b { continue }
             let x = d[a * n + k]
             let y = d[b * n + k]
+            let sk = size[k]
             let t = match o.linkage {
-                .Ward => ((size[a] + size[k]) * x + (size[b] + size[k]) * y - size[k] * ab) / (size[a] + size[b] + size[k]),
+                .Ward => ((sa + sk) * x + (sb + sk) * y - sk * ab) / (sab + sk),
                 .Complete => std.f64.max(x, y),
                 .Single => std.f64.min(x, y),
-                .Average => (size[a] * x + size[b] * y) / (size[a] + size[b]),
+                .Average => (sa * x + sb * y) / sab,
             }
             d[a * n + k] = t
             d[k * n + a] = t
         }
-        size[a] += size[b]
+        size[a] = sab
         size[b] = 0.0
         for i in 0..n { if home[i] == b { home[i] = a } }
         for i in 0..n {
@@ -217,17 +234,30 @@ pub fn MeanShift.fit(o: MeanShift, x: arr.Array<f64>) -> (arr.Array<f64>, Vec<i6
     let (rows, cols) = table(x)?
     let v = x.values()
     let h = o.bandwidth
+    let h2 = h * h
+    let stop2 = 1e-6 * h2
     let peaks: Vec<(u64, Vec<f64>)> = []
     for i in 0..rows {
         let p = v[i * cols..i * cols + cols].to_vec()
         let many: u64 = 0
         for _ in 0..o.max_iter {
-            let near = [r for r in 0..rows if squared(p, v[r * cols..r * cols + cols]).sqrt() <= h]
-            many = near.len()
-            let q: Vec<f64> = [mean_of(nums([v[r * cols + j] for r in near])) for j in 0..cols]
-            let step = squared(p, q).sqrt()
+            let q: Vec<f64> = [0.0 for _ in 0..cols]
+            let count: u64 = 0
+            for r in 0..rows {
+                let base = r * cols
+                let row = v[base..base + cols]
+                if squared(p, row) <= h2 {
+                    count += 1
+                    for j in 0..cols { q[j] += row[j] }
+                }
+            }
+            many = count
+            if count == 0 { break }
+            let inv = 1.0 / count.to_f64()
+            for j in 0..cols { q[j] *= inv }
+            let step2 = squared(p, q)
             p = move q
-            if step <= 0.001 * h { break }
+            if step2 <= stop2 { break }
         }
         let known = false
         for k in peaks { if k.1 == p { known = true } }
