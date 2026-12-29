@@ -22,7 +22,9 @@ pub fn classification_report(want: [i64], got: [i64]) -> ClassificationReport fa
     let k = labels.len()
     let total = want.len()
     let hit_all: f64 = 0.0
-    let per: Vec<ClassMetrics> = []
+    let per: Vec<ClassMetrics> = Vec.with_capacity<ClassMetrics>(k)
+    let inv_k = 1.0 / k.to_f64()
+    let inv_total = 1.0 / total.to_f64()
     let mac_p: f64 = 0.0
     let mac_r: f64 = 0.0
     let mac_f: f64 = 0.0
@@ -32,15 +34,16 @@ pub fn classification_report(want: [i64], got: [i64]) -> ClassificationReport fa
     for c in 0..k {
         let row: f64 = 0.0
         let col: f64 = 0.0
-        for j in 0..k { row += t[c * k + j]; col += t[j * k + c] }
-        let hit = t[c * k + c]
+        let roff = c * k
+        for j in 0..k { row += t[roff + j]; col += t[j * k + c] }
+        let hit = t[roff + c]
         hit_all += hit
         let r = three(hit, row, col, 1.0)
         per.push(ClassMetrics { precision: r.0, recall: r.1, f1: r.2, support: row.to_u64() })
-        mac_p += r.0 / k.to_f64()
-        mac_r += r.1 / k.to_f64()
-        mac_f += r.2 / k.to_f64()
-        let w = row / total.to_f64()
+        mac_p += r.0 * inv_k
+        mac_r += r.1 * inv_k
+        mac_f += r.2 * inv_k
+        let w = row * inv_total
         wt_p += w * r.0
         wt_r += w * r.1
         wt_f += w * r.2
@@ -48,7 +51,7 @@ pub fn classification_report(want: [i64], got: [i64]) -> ClassificationReport fa
     ClassificationReport {
         labels: move labels,
         per_class: move per,
-        accuracy: hit_all / total.to_f64(),
+        accuracy: hit_all * inv_total,
         macro_avg: ClassMetrics { precision: mac_p, recall: mac_r, f1: mac_f, support: total },
         weighted_avg: ClassMetrics { precision: wt_p, recall: wt_r, f1: wt_f, support: total },
     }
@@ -63,7 +66,7 @@ pub fn metric_at_thresholds<E>(
     metric: (f64, f64, f64, f64) -> f64 fails E,
 ) -> (Vec<f64>, Vec<f64>) fails { Error, E } {
     let (tn, fp, fn_, tp, cuts) = confusion_matrix_at_thresholds(want, score, pos)?
-    let out: Vec<f64> = []
+    let out: Vec<f64> = Vec.with_capacity<f64>(cuts.len())
     for i in 0..cuts.len() { out.push(metric(tn[i], fp[i], fn_[i], tp[i])?) }
     (move out, move cuts)
 }
