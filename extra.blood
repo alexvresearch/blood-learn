@@ -9,8 +9,10 @@ pub fn hamming_loss(want: arr.Array<f64>, got: arr.Array<f64>) -> f64 fails { Er
     let (rows, cols) = table(want)?
     let (r, c) = table_like(got, cols)?
     same_len(rows, r)?
+    let wv = want.values()
+    let gv = got.values()
     let n: f64 = 0.0
-    for i in 0..rows * c { if want.values()[i] != got.values()[i] { n += 1.0 } }
+    for i in 0..rows * c { if wv[i] != gv[i] { n += 1.0 } }
     n / (rows * cols).to_f64()
 }
 /// For every label in order: true negatives, false positives, false negatives, true positives.
@@ -76,14 +78,19 @@ pub fn d2_brier_score(want: [i64], p: arr.Array<f64>) -> f64 fails { Error } {
     same_len(rows, want.len())?
     if rows < 2 { return std.f64.NAN }
     let (codes, s) = class_shares(want, cols)?
+    let pv = p.values()
     let miss: f64 = 0.0
     let base: f64 = 0.0
-    for i in 0..rows { for j in 0..cols {
-        let t = if codes[i] == j { 1.0 } else { 0.0 }
-        let a = t - p.values()[i * cols + j]
-        miss += a * a
-        base += (t - s[j]) * (t - s[j])
-    } }
+    for i in 0..rows {
+        let off = i * cols
+        let ci = codes[i]
+        for j in 0..cols {
+            let t = if ci == j { 1.0 } else { 0.0 }
+            let a = t - pv[off + j]
+            miss += a * a
+            base += (t - s[j]) * (t - s[j])
+        }
+    }
     1.0 - miss / base
 }
 /// Euclidean distances over the columns both rows have, scaled up for the missing ones. NaN if they
@@ -92,24 +99,32 @@ pub fn nan_euclidean_distances(a: arr.Array<f64>, b: arr.Array<f64>) -> arr.Arra
     let (m, cols) = shape_of(a)?
     let (n, other) = shape_of(b)?
     same_len(cols, other)?
-    let out: Vec<f64> = []
-    for i in 0..m { for k in 0..n {
-        let s: f64 = 0.0
-        let seen: f64 = 0.0
-        for j in 0..cols {
-            let d = a.values()[i * cols + j] - b.values()[k * cols + j]
-            if d == d { s += d * d; seen += 1.0 }
+    let av = a.values()
+    let bv = b.values()
+    let cf = cols.to_f64()
+    let out: Vec<f64> = Vec.with_capacity<f64>(m * n)
+    for i in 0..m {
+        let ai = i * cols
+        for k in 0..n {
+            let bk = k * cols
+            let s: f64 = 0.0
+            let seen: f64 = 0.0
+            for j in 0..cols {
+                let d = av[ai + j] - bv[bk + j]
+                if d == d { s += d * d; seen += 1.0 }
+            }
+            out.push(if seen == 0.0 { std.f64.NAN } else { (s * cf / seen).sqrt() })
         }
-        out.push(if seen == 0.0 { std.f64.NAN } else { (s * cols.to_f64() / seen).sqrt() })
-    } }
+    }
     grid(move out, m, n)?
 }
 /// The nearest row of `b` for every row of `a`, and how far it is.
 pub fn pairwise_distances_argmin_min(a: arr.Array<f64>, b: arr.Array<f64>, metric: Metric = .Euclidean) -> (Vec<u64>, Vec<f64>) fails { Error } {
     let d = pairwise_distances(a, b, metric)?
+    let dv = d.values()
     let k = d.shape()[1]
-    let at: Vec<u64> = [argmax(nums([-t for t in d.values()[i * k..i * k + k]])) for i in 0..d.shape()[0]]
-    let low: Vec<f64> = [d.values()[i * k + at[i]] for i in 0..at.len()]
+    let at: Vec<u64> = [argmax(nums([-t for t in dv[i * k..i * k + k]])) for i in 0..d.shape()[0]]
+    let low: Vec<f64> = [dv[i * k + at[i]] for i in 0..at.len()]
     (move at, move low)
 }
 pub fn pairwise_distances_argmin(a: arr.Array<f64>, b: arr.Array<f64>, metric: Metric = .Euclidean) -> Vec<u64> fails { Error } { let (at, _) = pairwise_distances_argmin_min(a, b, metric)?; move at }
