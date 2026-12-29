@@ -992,13 +992,14 @@ pub enum Centre { Mean, Median, Quantile(f64), Constant(f64) }
 pub fn fit_dummy_regressor(y: [f64], strategy: Centre = .Mean, sample_weight: Option<Vec<f64>> = .None) -> f64 fails { Error } {
     if y.is_empty() { fail Error.BadShape }
     all_finite(y)?
+    let weighted = sample_weight is .Some(_)
     let sw = sample_weights(y.len(), sample_weight)?
     let mass: f64 = 0.0
     for t in sw { mass += t }
     match strategy {
         .Mean => { let s: f64 = 0.0; for i in 0..y.len() { s += sw[i] * y[i] }; s / mass }
-        .Median => weighted_quantile(y, sw, 0.5)
-        .Quantile(q) => { need(q >= 0.0 && q <= 1.0, "strategy")?; weighted_quantile(y, sw, q) }
+        .Median => if weighted { weighted_quantile(y, sw, 0.5) } else { median_of(y) }
+        .Quantile(q) => { need(q >= 0.0 && q <= 1.0, "strategy")?; if weighted { weighted_quantile(y, sw, q) } else { quantile(sorted(y), q) } }
         .Constant(c) => c
     }
 }
